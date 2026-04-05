@@ -1,0 +1,9 @@
+sentence-transformers
+qdrant-client
+pypdf
+python-docx
+fastapi
+uvicorn
+python-multipart
+gunicorn
+numpy

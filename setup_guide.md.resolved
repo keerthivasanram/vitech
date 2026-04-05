@@ -1,0 +1,77 @@
+# Search Engine Project Setup Guide
+
+Following these steps will help you successfully migrate and run the "searchengine" project on a new laptop.
+
+## 1. Prerequisites
+Ensure you have the following installed on the target laptop:
+- **Node.js**: [Download here](https://nodejs.org/). Long Term Support (LTS) version is recommended (v18 or higher).
+- **A Code Editor**: Visual Studio Code is recommended.
+
+## 2. Project Migration
+1. Zip the entire `searchengine` folder on your current laptop.
+2. Transfer the zip file to the new laptop.
+3. Extract the zip file in your preferred directory (e.g., `Desktop`).
+
+## 3. Backend Setup
+1. Open a terminal (Command Prompt or PowerShell).
+2. Navigate to the `backend` folder:
+   ```powershell
+   cd path/to/searchengine/backend
+   ```
+3. Install dependencies:
+   ```powershell
+   npm install
+   ```
+4. **Environment Variables**: Verify that the [.env](file:///d:/user1/Desktop/searchengine/backend/.env) file exists in the `backend` folder. It should contain:
+   ```env
+   ADMIN_PASSWORD=adminpass
+   PORT=5000
+   ```
+   *Note: If you change the password here, use the new one in the Admin Panel.*
+
+## 4. Frontend Setup
+1. Open a new terminal window.
+2. Navigate to the `frontend` folder:
+   ```powershell
+   cd path/to/searchengine/frontend
+   ```
+3. Install dependencies:
+   ```powershell
+   npm install
+   ```
+
+## 5. Running the Application
+To run the full system, you must start both the backend and the frontend.
+
+### Start Backend
+In the backend terminal, run:
+```powershell
+node server.js
+```
+*You should see: `[VITECH_SERVER_UP] Access portal on port 5000`*
+
+### Start Frontend
+In the frontend terminal, run:
+```powershell
+npm run dev
+```
+*Follow the link provided in the terminal (usually `http://localhost:5173`) to view the application.*
+
+---
+
+## 🛠️ Dependencies List (Included in npm install)
+
+### Backend
+- **express**: Web framework
+- **cors**: Enables frontend-backend communication
+- **multer**: Handles file uploads
+- **pdf-parse**: Extracts text from PDF documents
+- **dotenv**: Manages environment variables
+- **axios/pg**: Utility and database drivers
+
+### Frontend
+- **react / vite**: Framework and build tool
+- **lucide-react**: Icon system
+- **react-router-dom**: Navigation
+- **@react-pdf-viewer/core**: PDF preview system
+- **tailwindcss**: Styling framework

@@ -1,0 +1,103 @@
+/**
+ * Normalizes, deduplicates, and filters search results securely.
+ */
+class RankingEngine {
+    constructor() {
+        this.uniqueDocs = new Map();
+    }
+
+    /**
+     * Integrates preflight metadata hits with a flat 200.0 score.
+     */
+    addPreflightMatches(matchedDocs) {
+        matchedDocs.forEach(d => {
+            const id = d._id.toString();
+            this._addOrUpdateHit(id, d, 200.0, `[Metadata Match]`);
+        });
+    }
+
+    /**
+     * Integrates AI semantic hits and links them to their parent documents.
+     */
+    addSemanticMatches(semanticHits, documentMap) {
+        semanticHits.forEach(hit => {
+            const docId = hit.document_id ? hit.document_id.toString() : hit.file ? hit.file.toString() : null;
+            if (!docId) return;
+
+            const doc = documentMap.get(docId) || documentMap.get(hit.document_id) || documentMap.get(hit.file);
+            if (doc) {
+                // Ensure we handle finalScore properly
+                const score = hit.finalScore ? hit.finalScore : hit.score * 100;
+                this._addOrUpdateHit(doc._id.toString(), doc, score, hit.chunk_text || hit.text);
+            }
+        });
+    }
+
+    /**
+     * Safely adds or updates the best scoring chunk to prevent worse matches overwriting better ones.
+     */
+    _addOrUpdateHit(docIdStr, docData, score, chunkText) {
+        const existing = this.uniqueDocs.get(docIdStr);
+        if (!existing || existing.score < score) {
+            this.uniqueDocs.set(docIdStr, {
+                ...docData,
+                score: score,
+                chunk_text: chunkText
+            });
+        }
+    }
+
+    /**
+     * Applies hard metadata filters natively in memory (only if not handled by DB).
+     */
+    applyHardFilters(companyType, project, fileType) {
+        // We will do a robust check, using safe logic
+        for (const [id, doc] of this.uniqueDocs.entries()) {
+            if (fileType && fileType.trim()) {
+                const ftRegex = new RegExp(`\\.${escapeRegex(fileType.trim())}$`, 'i');
+                if (!ftRegex.test(doc.name)) {
+                    this.uniqueDocs.delete(id);
+                    continue; // Skip further checks
+                }
+            }
+            if (companyType && companyType.trim()) {
+                const ct = companyType.trim().toLowerCase();
+                if (!doc.client || !doc.client.toLowerCase().includes(ct)) {
+                    this.uniqueDocs.delete(id);
+                    continue;
+                }
+            }
+            if (project && project.trim()) {
+                const pt = project.trim().toLowerCase();
+                if (!doc.project || !doc.project.toLowerCase().includes(pt)) {
+                    this.uniqueDocs.delete(id);
+                }
+            }
+        }
+    }
+
+    /**
+     * Sorts, slices, and formats the output to match exact frontend requirements.
+     */
+    getPaginatedResults(offset = 0, limit = 10) {
+        // Convert map to array and sort descending by score
+        const sortedDocs = Array.from(this.uniqueDocs.values())
+            .sort((a, b) => b.score - a.score);
+
+        // Slice pagination *early* to drop massive text objects to garbage collector
+        const paginated = sortedDocs.slice(offset, offset + limit);
+
+        return paginated.map(row => ({
+            ...row,
+            id: row.original_id || row._id.toString(),
+            date: row.date ? new Date(row.date).toISOString().split('T')[0] : null,
+            extractedText: row.extracted_text,
+            finalScore: row.score // Map score -> finalScore for frontend if needed
+        }));
+    }
+}
+
+// Simple helper to escape regex for local filtering
+const escapeRegex = (text) => (text || '').replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+
+module.exports = RankingEngine;

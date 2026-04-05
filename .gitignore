@@ -1,0 +1,13 @@
+node_modules
+.env
+*.log
+backend/uploads/
+background_worker.log
+doc-embedding-system/backend/qdrant_storage/
+doc-embedding-system/backend/dist/
+doc-embedding-system/frontend/dist/
+frontend/dist/
+tmp/
+*.pdf
+*.docx
+*.xlsx
