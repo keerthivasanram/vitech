@@ -164,9 +164,9 @@ async function isPythonOnline() {
             type: metadataIntent.model || '',
             hasDimensions,  // also stored in metadata for scorer access
             dimensions: {
-              length: dimensions.L ? dimensions.L / 1000 : null,
-              width:  dimensions.W ? dimensions.W / 1000 : null,
-              height: dimensions.H ? dimensions.H / 1000 : null
+              length: dimensions.L || null,
+              width:  dimensions.W || null,
+              height: dimensions.H || null
             }
           },
           created_at: new Date()

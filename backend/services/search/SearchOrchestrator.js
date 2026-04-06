@@ -11,7 +11,7 @@ class SearchOrchestrator {
      * Updated to support meters-based structured dimensions and absolute similarity sorting.
      */
     static async executeSearch(params, intent) {
-        const { query, limit, offset } = params;
+        const { query, limit, offset, companyType, project, fileType } = params;
         const db = getDb();
         const limitInt = Number(limit) || 20;
         const offsetInt = Number(offset) || 0;
@@ -29,22 +29,40 @@ class SearchOrchestrator {
         if (intent.year) conditionGroups.push({ "metadata.year": Number(intent.year) || intent.year });
         if (intent.docType) conditionGroups.push({ "metadata.doc_type": intent.docType });
         
+        // UI Explicit Filters
+        if (companyType) {
+            conditionGroups.push({ "metadata.company": new RegExp(companyType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') });
+        }
+        if (project) {
+            conditionGroups.push({ "metadata.project_no": new RegExp(project.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') });
+        }
+        if (fileType) {
+            conditionGroups.push({ "file_name": new RegExp(`\\.${fileType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i') });
+        }
+        
         // Include any document that doesn't explicitly have hasDimensions: false
         if (intent.isDimensionSearch) {
              conditionGroups.push({ hasDimensions: { $ne: false } }); 
         }
 
-        const allSearchTerms = [...new Set([
+        const productTerms = [...new Set([
             ...(intent.product ? [intent.product] : []),
-            ...(intent.expandedKeywords || []),
-            ...(intent.productKeywords || [])
+            ...(intent.expandedKeywords || [])
         ])];
 
-        if (allSearchTerms.length > 0) {
+        if (productTerms.length > 0) {
             conditionGroups.push({
-                $or: allSearchTerms.map(kw => ({
+                $or: productTerms.map(kw => ({
                     search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
                 }))
+            });
+        }
+
+        if (intent.productKeywords && intent.productKeywords.length > 0) {
+            intent.productKeywords.forEach(kw => {
+                conditionGroups.push({
+                    search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
+                });
             });
         }
 
@@ -62,11 +80,17 @@ class SearchOrchestrator {
             // Fallback: If dimension-only query returned 0 due to strictly flagged hasDimensions field
             if (hitChunks.length === 0 && intent.isDimensionSearch) {
                  console.log(`[FALLBACK] hasDimensions match failed, retrying keyword-only search...`);
-                 const fallbackQuery = allSearchTerms.length > 0 ? { 
-                     $or: allSearchTerms.map(kw => ({
+                 const fallbackQuery = productTerms.length > 0 ? { 
+                     $or: productTerms.map(kw => ({
                          search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
                      }))
                  } : {};
+                 
+                 if (intent.productKeywords && intent.productKeywords.length > 0) {
+                     fallbackQuery.$and = intent.productKeywords.map(kw => ({
+                         search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
+                     }));
+                 }
                  hitChunks = await db.collection('chunks').find(fallbackQuery).limit(200).toArray();
             }
         } catch (e) {

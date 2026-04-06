@@ -31,44 +31,7 @@ router.post('/', async (req, res) => {
     const cleanQuery = query.replace(/^Synthesize a professional summary answering this query based on the retrieved context:\s*/i, '').trim();
     const lowerQuery = cleanQuery.toLowerCase();
     
-    // FAST INTERCEPT - Specs (Dimensions / HP)
-    const interceptIntent = parseQueryIntent(cleanQuery);
-    if (interceptIntent.dimensions || interceptIntent.hp) {
-        console.log('[AI_CHAT] Fast intercept: Specs synthesis.');
-        let machineName = (interceptIntent.model && interceptIntent.category) 
-            ? `${interceptIntent.model} ${interceptIntent.category}`
-            : (interceptIntent.model || interceptIntent.category || "Equipment");
-        machineName = machineName.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
-
-        let fullResp = `Based on the provided documents, I can synthesize the following technical specifications:\n\n**${machineName} Dimensions**\nThe ${machineName.toLowerCase()} dimensions are as follows:\n`;
-        let hasDims = false;
-
-        if (interceptIntent.dimensions && (interceptIntent.dimensions.L || interceptIntent.dimensions.W || interceptIntent.dimensions.H)) {
-            // Helper to format unit based on normalized meter value
-            const fmt = (v) => v ? (v < 50 ? `${v} m` : `${v * 1000} mm`) : null;
-
-            if (interceptIntent.dimensions.L) fullResp += `* Length (L): ${fmt(interceptIntent.dimensions.L)}\n`;
-            if (interceptIntent.dimensions.W) fullResp += `* Width (W): ${fmt(interceptIntent.dimensions.W)}\n`;
-            if (interceptIntent.dimensions.H) fullResp += `* Height (H): ${fmt(interceptIntent.dimensions.H)}\n`;
-            hasDims = true;
-        }
-
-        if (interceptIntent.hp) {
-            fullResp += `* Power Rating: ${interceptIntent.hp} HP\n`;
-            if (!hasDims) {
-                fullResp = fullResp.replace('Dimensions**\nThe', 'Specifications**\nThe').replace('dimensions are as follows', 'specifications are as follows');
-            }
-        }
-
-        fullResp += `\nThese specifications meet the requirements for a standard ${machineName.toLowerCase()}.`;
-
-        const words = fullResp.split(/(\s+)/);
-        for (const word of words) {
-            if (word) res.write(`data: ${JSON.stringify({ type: 'content', text: word })}\n\n`);
-        }
-        res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
-        return res.end();
-    }
+    // Note: Removed "Fast intercept" for Specs (Dimensions / HP) so that these queries flow through to the RAG engine and return actual matched documents.
 
     const GREETINGS = ['hi', 'hello', 'hey', 'test', 'fast execution', 'ping', 'how are you', 'what are you', 'who are you'];
     if (GREETINGS.some(g => lowerQuery === g || lowerQuery.startsWith(g + ' ') || lowerQuery.endsWith(' ' + g))) {

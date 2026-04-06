@@ -3,7 +3,7 @@ import { Sparkles, Brain, Shield, Zap, Search } from 'lucide-react';
 import ChatSidebar from './components/ChatSidebar';
 import ChatMessage from './components/ChatMessage';
 import ChatInput from './components/ChatInput';
-import { getApiUrl } from '../../config/apiConfig';
+import { getApiUrl, GITHUB_HEADERS } from '../../config/apiConfig';
 
 const AIChatPage = () => {
     const [messages, setMessages] = useState([]);
@@ -52,7 +52,7 @@ const AIChatPage = () => {
             try {
                 const response = await fetch(getApiUrl('/api/chat'), { 
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', ...GITHUB_HEADERS },
                     body: JSON.stringify({ 
                         query: text,
                         history: messages.slice(-10) 

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { Search, Filter, FileText, ChevronRight, Hash, Calendar, Layers, ExternalLink, X, Eye, Download, Maximize2, Clock, Building2, FileType, LayoutGrid, Brain, Sparkles, Trash2 } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { getApiUrl } from '../config/apiConfig'
+import { getApiUrl, GITHUB_HEADERS } from '../config/apiConfig'
 
 const INDUSTRIAL_CATEGORIES = [
     'PAINT BOOTH', 'HOT AIR OVEN', 'POWDER COATING BOOTH', 'POWDER RECOVERY SYSTEM',
@@ -295,7 +295,7 @@ const SearchPage = () => {
         try {
             const response = await fetch(getApiUrl('/api/chat'), { 
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...GITHUB_HEADERS },
                 body: JSON.stringify({ 
                     query: "Synthesize a professional summary answering this query based on the retrieved context: " + searchQuery,
                     history: []
@@ -357,7 +357,7 @@ const SearchPage = () => {
             try {
                 const response = await fetch(getApiUrl('/api/semantic-search'), {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', ...GITHUB_HEADERS },
                     signal: searchControllerRef.current.signal,
                     body: JSON.stringify({ 
                         query: query || '*', 

@@ -3,6 +3,9 @@ const mammoth = require('mammoth');
 const xlsx = require('xlsx');
 const officeparser = require('officeparser');
 const path = require('path');
+const { createWorker } = require('tesseract.js');
+const sharp = require('sharp');
+const pdfjsLib = require('pdfjs-dist/legacy/build/pdf.js');
 
 const withTimeout = (promise, ms, failureMessage) => {
   return Promise.race([
@@ -21,13 +24,23 @@ const withTimeout = (promise, ms, failureMessage) => {
 const extractText = async (buffer, originalName, mimetype = '') => {
   const extension = path.extname(originalName).toLowerCase();
   let extractedText = '';
-  const TIMEOUT_MS = 15000; // 15 seconds ceiling
+  const TIMEOUT_MS = 30000; // Increased to 30 seconds for OCR
 
   try {
     if (mimetype === 'application/pdf' || extension === '.pdf') {
       try {
           const data = await withTimeout(pdf(buffer), TIMEOUT_MS, 'PDF reading timeout exceeded');
           extractedText = data.text;
+          
+          // SCANNED PDF DETECTION: If text is nearly empty for a non-tiny file, attempt OCR
+          if (extractedText.trim().length < 100 && buffer.length > 5000) {
+              console.log(`[OCR_DETECT] Scanned PDF detected: "${originalName}". Running local OCR...`);
+              const ocrText = await performOCR(buffer);
+              if (ocrText && ocrText.length > 100) {
+                  extractedText = ocrText;
+                  console.log(`[OCR_SUCCESS] Extracted ${ocrText.length} characters via OCR from "${originalName}"`);
+              }
+          }
       } catch (e) {
           console.warn(`[PDF_PARSE_WARN] ${originalName}:`, e.message);
           extractedText = `Text extraction bypassed for PDF (Timeout or Corrupt): ${originalName}`;
@@ -86,6 +99,63 @@ const extractText = async (buffer, originalName, mimetype = '') => {
     return `Critical extraction failure: ${originalName}`; // Never throw to prevent 500 errors
   }
 };
+
+/**
+ * Performs OCR on PDF pages by extracting embedded images and running Tesseract.
+ */
+async function performOCR(buffer) {
+    try {
+        const data = new Uint8Array(buffer);
+        const loadingTask = pdfjsLib.getDocument({ 
+            data,
+            disableFontFace: true,
+            nativeImageDecoderSupport: 'none'
+        });
+        const doc = await loadingTask.promise;
+        let fullText = '';
+
+        // Process first 10 pages maximum to prevent timeouts
+        const maxPages = Math.min(doc.numPages, 10);
+        
+        for (let i = 1; i <= maxPages; i++) {
+            const page = await doc.getPage(i);
+            const ops = await page.getOperatorList();
+            
+            // Look for Image objects
+            for (let j = 0; j < ops.fnArray.length; j++) {
+                if (ops.fnArray[j] === pdfjsLib.OPS.paintImageXObject || ops.fnArray[j] === pdfjsLib.OPS.paintInlineImageXObject) {
+                    const imgKey = ops.argsArray[j][0];
+                    try {
+                        const img = await page.objs.get(imgKey);
+                        if (!img || !img.data) continue;
+
+                        // Convert raw pixel data to PNG using Sharp
+                        const imageBuffer = await sharp(img.data, {
+                            raw: {
+                                width: img.width,
+                                height: img.height,
+                                channels: 3 // Assumed RGB for scanned docs
+                            }
+                        }).png().toBuffer();
+
+                        // Run OCR
+                        const worker = await createWorker('eng');
+                        const { data: { text } } = await worker.recognize(imageBuffer);
+                        await worker.terminate();
+                        
+                        fullText += text + '\n';
+                    } catch (imgErr) {
+                        console.warn(`[OCR_IMAGE_ERR] Page ${i} img ${imgKey}:`, imgErr.message);
+                    }
+                }
+            }
+        }
+        return fullText;
+    } catch (err) {
+        console.error('[OCR_FATAL_ERR]:', err.message);
+        return '';
+    }
+}
 
 module.exports = {
   extractText
