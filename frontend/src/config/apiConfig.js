@@ -16,7 +16,7 @@ export const getApiUrl = (endpoint) => {
     return `${base}${path}`;
 };
 
-export const GITHUB_HEADERS = {
+export const NGROK_HEADERS = {
     'ngrok-skip-browser-warning': '69420' // Secret bypass code
 };
 

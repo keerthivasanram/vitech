@@ -15,10 +15,14 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:5000',
         changeOrigin: true,
+        ws: true,
+        secure: false,
+        timeout: 600000,
       },
       '/uploads': {
         target: 'http://localhost:5000',
         changeOrigin: true,
+        secure: false,
       }
     }
   }

@@ -7,6 +7,7 @@ import Dashboard from './pages/Dashboard'
 import SearchPage from './pages/Search'
 import UploadPage from './pages/Upload'
 import PreviewPage from './pages/PreviewPage'
+import CadPreview from './pages/CadPreview'
 import AdminPanel from './pages/AdminPanel'
 import RecentFiles from './pages/RecentFiles'
 import ClientsPage from './pages/Clients'
@@ -157,6 +158,7 @@ function App() {
                             <Route path="/search" element={<SearchPage />} />
                             <Route path="/upload" element={<UploadPage />} />
                             <Route path="/preview/:id" element={<PreviewPage />} />
+                            <Route path="/cad-preview/:fileId" element={<CadPreview />} />
                             <Route path="/help" element={<div className="p-12 text-center text-slate-500 font-bold uppercase tracking-widest">Help System Offline // Placeholder</div>} />
                             <Route path="/admin" element={<AdminPanel />} />
                             <Route path="/recent" element={<RecentFiles />} />

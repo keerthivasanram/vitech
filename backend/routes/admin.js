@@ -74,7 +74,9 @@ router.get('/processing-status', async (req, res) => {
   try {
     const db = getDb();
     const metrics = await fileIngestionQueue.getJobCounts();
-    const totalDocs = await db.collection('documents').countDocuments();
+    const totalDocsFromDocs = await db.collection('documents').countDocuments();
+    const totalDocsFromAssets = await db.collection('assets').countDocuments();
+    const totalDocs = totalDocsFromDocs + totalDocsFromAssets;
 
     res.json({
       pending: metrics.waiting || 0,
@@ -97,8 +99,14 @@ router.get('/system-status', async (req, res) => {
     try {
         const db = getDb();
         const metrics = await fileIngestionQueue.getJobCounts();
-        const totalDocs = await db.collection('documents').countDocuments();
-        const processedDocs = await db.collection('documents').countDocuments({ status: 'Indexed' });
+        const totalDocsFromDocs = await db.collection('documents').countDocuments();
+        const totalDocsFromAssets = await db.collection('assets').countDocuments();
+        const totalDocs = totalDocsFromDocs + totalDocsFromAssets;
+        
+        const processedFromDocs = await db.collection('documents').countDocuments({ status: 'Indexed' });
+        const processedFromAssets = await db.collection('assets').countDocuments(); // Assume assets are instantly indexed
+        const processedDocs = processedFromDocs + processedFromAssets;
+        
         const pendingDocs = (metrics.waiting || 0) + (metrics.active || 0);
         const failedDocs = metrics.failed || 0;
         const queryCount = await db.collection('search_logs').countDocuments();

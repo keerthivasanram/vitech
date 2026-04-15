@@ -37,7 +37,13 @@ class SearchOrchestrator {
             conditionGroups.push({ "metadata.project_no": new RegExp(project.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') });
         }
         if (fileType) {
-            conditionGroups.push({ "file_name": new RegExp(`\\.${fileType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i') });
+            if (fileType === 'cad') {
+                conditionGroups.push({ "file_name": new RegExp(`\\.(dwg|dxf|step|stp|iges|igs|stl|obj)$`, 'i') });
+            } else if (fileType === 'images') {
+                conditionGroups.push({ "file_name": new RegExp(`\\.(jpg|jpeg|png|gif|bmp|webp|tiff|tif|svg)$`, 'i') });
+            } else {
+                conditionGroups.push({ "file_name": new RegExp(`\\.${fileType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i') });
+            }
         }
         
         // Include any document that doesn't explicitly have hasDimensions: false
@@ -58,12 +64,26 @@ class SearchOrchestrator {
             });
         }
 
+        // Use an $or for product keywords instead of $and so we don't zero-out results if a keyword is missing.
+        // We will rely on the ranking engine to boost scores for chunks with MORE matching keywords.
         if (intent.productKeywords && intent.productKeywords.length > 0) {
-            intent.productKeywords.forEach(kw => {
-                conditionGroups.push({
+            conditionGroups.push({
+                $or: intent.productKeywords.map(kw => ({
                     search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
-                });
+                }))
             });
+        }
+
+        // If it's a dimension search, make sure we actually fetch chunks that have the numbers!
+        if (intent.isDimensionSearch && intent.dimensions) {
+            const rawNumbers = trimmedQuery.match(/\b\d+(?:\.\d+)?\b/g) || [];
+            if (rawNumbers.length > 0) {
+                conditionGroups.push({
+                    $or: rawNumbers.map(num => ({
+                        search_blob: new RegExp(`\\b${num}\\b`, 'i')
+                    }))
+                });
+            }
         }
 
         if (conditionGroups.length > 0) dbQuery.$and = conditionGroups;
@@ -73,25 +93,68 @@ class SearchOrchestrator {
 
         const ranking = new RankingEngine();
         let hitChunks = [];
+        let hitAssets = [];
         
         try {
-            hitChunks = await db.collection('chunks').find(dbQuery).limit(200).toArray();
+            // Include Assets search for CAD and IMAGES
+            if (!intent.isDimensionOnly && trimmedQuery !== '*') {
+                const assetQuery = {};
+                const assetConditions = [];
+                if (companyType) assetConditions.push({ "metadata.client": new RegExp(companyType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') });
+                if (project) assetConditions.push({ "metadata.project": new RegExp(project.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') });
+                if (fileType) {
+                     if (fileType === 'cad') assetConditions.push({ "fileName": new RegExp(`\\.(dwg|dxf|step|stp|iges|igs|stl|obj)$`, 'i') });
+                     else if (fileType === 'images') assetConditions.push({ "fileName": new RegExp(`\\.(jpg|jpeg|png|gif|bmp|webp|tiff|tif|svg)$`, 'i') });
+                     else assetConditions.push({ "fileName": new RegExp(`\\.${fileType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i') });
+                } else if (trimmedQuery) {
+                     assetConditions.push({
+                         $or: [
+                             { fileName: new RegExp(trimmedQuery.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') },
+                             { "metadata.client": new RegExp(trimmedQuery.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') },
+                             { "metadata.project": new RegExp(trimmedQuery.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') },
+                             { "metadata.description": new RegExp(trimmedQuery.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') }
+                         ]
+                     });
+                }
+                if (assetConditions.length > 0) assetQuery.$and = assetConditions;
+                hitAssets = await db.collection('assets').find(assetQuery).limit(50).toArray();
+                
+                // Add assets to ranking engine directly
+                hitAssets.forEach(asset => {
+                    ranking._addOrUpdateHit(String(asset._id), {
+                        _id: String(asset._id),
+                        original_id: asset.originalId || String(asset._id),
+                        isAsset: true,
+                        name: asset.fileName,
+                        path: asset.filePath || asset.fileName, // Use filePath if available
+                        date: asset.metadata?.uploadedAt || 'Recent',
+                        client: asset.metadata?.client || 'Unknown',
+                        project: asset.metadata?.project || 'General',
+                        tags: ['Asset', asset.type],
+                        chunk_text: asset.metadata?.description || `Asset file of type ${asset.type}`,
+                        debug_info: { score: 1.5, type: 'asset' }
+                    }, 15, `Asset file of type ${asset.type}`);
+                });
+            }
+
+            // Increase limit because JS does the heavy filtering for dimensions & keywords.
+            hitChunks = await db.collection('chunks').find(dbQuery).limit(400).toArray();
             
-            // Fallback: If dimension-only query returned 0 due to strictly flagged hasDimensions field
+            // Fallback: If dimension-only query returned 0, try fetching any chunk with the exact numbers
             if (hitChunks.length === 0 && intent.isDimensionSearch) {
-                 console.log(`[FALLBACK] hasDimensions match failed, retrying keyword-only search...`);
-                 const fallbackQuery = productTerms.length > 0 ? { 
-                     $or: productTerms.map(kw => ({
-                         search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
-                     }))
-                 } : {};
-                 
-                 if (intent.productKeywords && intent.productKeywords.length > 0) {
-                     fallbackQuery.$and = intent.productKeywords.map(kw => ({
+                 console.log(`[FALLBACK] hasDimensions match failed, retrying relaxed query...`);
+                 const fallbackQuery = {};
+                 const rawNumbers = trimmedQuery.match(/\b\d+(?:\.\d+)?\b/g) || [];
+                 if (rawNumbers.length > 0) {
+                     fallbackQuery.$or = rawNumbers.map(num => ({
+                         search_blob: new RegExp(`\\b${num}\\b`, 'i')
+                     }));
+                 } else if (productTerms.length > 0) {
+                     fallbackQuery.$or = productTerms.map(kw => ({
                          search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
                      }));
                  }
-                 hitChunks = await db.collection('chunks').find(fallbackQuery).limit(200).toArray();
+                 hitChunks = await db.collection('chunks').find(fallbackQuery).limit(400).toArray();
             }
         } catch (e) {
             console.error('[SEARCH_DB_ERROR]', e.message);
@@ -178,10 +241,31 @@ class SearchOrchestrator {
                 }
             }
 
-            // E) Keywords Match (+0.3 each)
-            if (intent.productKeywords?.length > 0) {
+            // E) Keywords Match Scoring Coverage
+            let matchCount = 0;
+            const totalKeywords = intent.productKeywords?.length || 0;
+            
+            if (totalKeywords > 0) {
                 const blob = (doc.search_blob || '').toLowerCase();
-                intent.productKeywords.forEach(kw => { if (blob.includes(kw.toLowerCase())) breakdown.keywords += 0.3; });
+                intent.productKeywords.forEach(kw => { 
+                    if (blob.includes(kw.toLowerCase())) matchCount++; 
+                });
+                
+                // 4. Remove irrelevant results
+                if (matchCount === 0) {
+                    continue; 
+                }
+
+                // 1. Compute keywordCoverage
+                const keywordCoverage = matchCount / totalKeywords;
+
+                // 3. Handle partial matches
+                breakdown.keywords += keywordCoverage * 1.5;
+
+                // 2. Boost full matches
+                if (matchCount === totalKeywords) {
+                    breakdown.keywords += 2.5;
+                }
             }
 
             // F) Final Weighted Scoring
@@ -193,8 +277,8 @@ class SearchOrchestrator {
                 if (dimension_score < 0.5) continue;
                 finalScore = dimension_score;
             } else {
-                // 40% Keyword, 60% Dimension split
-                finalScore = (keyword_score * 0.4) + (dimension_score * 0.6);
+                // 6. Combine with dimension scoring
+                finalScore = keyword_score + (dimension_score * 0.5);
             }
             
             // Log details for exact dimension matching
@@ -204,9 +288,13 @@ class SearchOrchestrator {
                 const docId = doc.document_id ? String(doc.document_id) : doc.file_id ? String(doc.file_id) : String(doc.file_name);
                 ranking._addOrUpdateHit(docId, Object.assign({}, doc, { 
                     original_id: docId,
+                    matchCount,
+                    totalKeywords,
                     debug_info: {
                         keyword_score: parseFloat(keyword_score.toFixed(2)),
-                        dimension_score: parseFloat(dimension_score.toFixed(2))
+                        dimension_score: parseFloat(dimension_score.toFixed(2)),
+                        matchCount,
+                        totalKeywords
                     }
                 }), finalScore * 10, doc.chunk_text);
             }
@@ -218,7 +306,12 @@ class SearchOrchestrator {
         if (intent.isDimensionOnly) {
             paginated.sort((a, b) => (b.debug_info?.dimension_score || 0) - (a.debug_info?.dimension_score || 0));
         } else {
-            paginated.sort((a, b) => b.finalScore - a.finalScore);
+            // First sort by matchCount (descending), then by finalScore
+            paginated.sort((a, b) => {
+                const diff = (b.matchCount || 0) - (a.matchCount || 0);
+                if (diff !== 0) return diff;
+                return b.finalScore - a.finalScore;
+            });
         }
 
         const parentDocIds = paginated.map(p => p.id).filter(id => id && id !== 'null' && id !== 'undefined');
@@ -245,12 +338,29 @@ class SearchOrchestrator {
             });
 
             finalMapped = paginated.map(p => {
+                if (p.isAsset) {
+                    return {
+                        id: p.id,
+                        name: p.name,
+                        path: p.path,
+                        date: p.date,
+                        client: p.client,
+                        project: p.project,
+                        tags: p.tags,
+                        chunk_text: p.chunk_text,
+                        score: p.finalScore || 15,
+                        matchCount: 1,
+                        totalKeywords: 1
+                    };
+                }
                 const fullDoc = docMap.get(String(p.id)) || {};
                 return {
                     ...p,
                     ...fullDoc,
                     chunk_text: p.chunk_text,
-                    score: parseFloat((p.finalScore || 0).toFixed(2))
+                    score: parseFloat((p.finalScore || 0).toFixed(2)),
+                    matchCount: p.matchCount,
+                    totalKeywords: p.totalKeywords
                 };
             });
         } catch (mapErr) {

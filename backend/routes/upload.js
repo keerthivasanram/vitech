@@ -3,17 +3,11 @@ const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const crypto = require('crypto');
 const { getDb } = require('../db');
-const { extractText } = require('../utils/documentExtractor');
-console.log('[DEBUG_UPLOAD] extractText loaded:', typeof extractText);
-const { chunkText } = require('../utils/textChunker');
-const { getEmbedding } = require('../utils/embeddingClient');
 const { logActivity } = require('../utils/logger');
 const { enqueueDocument } = require('../services/queueService');
 const { previewFolder, scanFolder } = require('../services/folderScanner');
-const { processWorker, processDocument } = require('../workers/processWorker');
-const { parseDimensions } = require('../services/dimensionExtractor');
+const { processWorker } = require('../workers/processWorker');
 
 // Ensure uploads directory exists
 const UPLOADS_DIR = path.join(__dirname, '../uploads');
@@ -43,29 +37,32 @@ router.post('/', upload.single('file'), async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
     try {
-        const db = getDb();
-        const { clientName, projectName, qn, tags } = req.body;
+        const { clientName, projectName, qn, tags, description } = req.body;
         const filePath = req.file.path;
         const fileName = req.file.originalname;
 
         const originalId = Date.now().toString() + '-' + Math.random().toString(36).substr(2, 5);
 
-        // Foreground 'Streaming' Process: Bypass queue for immediate UI feedback
-        console.log(`[STREAMING_UPLOAD] Processing ${fileName} in foreground...`);
-        const result = await processDocument(originalId, filePath, {
+        // Background Process: Move to queue for persistent visibility and non-blocking response
+        console.log(`[QUEUE_UPLOAD] Enqueueing ${fileName} for background processing...`);
+        const jobId = await enqueueDocument(filePath, {
             fileName,
             client: clientName || 'Unknown',
             project: projectName || 'Internal',
             qn: qn || 'N/A',
             tags: tags ? tags.split(',').map(t => t.trim()) : [],
+            description: description || '',
             originalId
         });
 
-        logActivity('Upload', `Streamed & Indexed file: ${fileName}`, 'success');
-        res.json({ success: true, originalId, status: 'completed', details: result });
+        // Start worker if not already running
+        processWorker();
+
+        logActivity('Upload', `Enqueued file for background indexing: ${fileName}`, 'success');
+        res.json({ success: true, originalId, status: 'queued', jobId });
     } catch (err) {
         console.error('[UPLOAD_ERROR]:', err);
-        res.status(500).json({ error: 'Streaming ingestion failed', details: err.message });
+        res.status(500).json({ error: 'Background ingestion queuing failed', details: err.message });
     }
 });
 
@@ -73,7 +70,7 @@ router.post('/', upload.single('file'), async (req, res) => {
  * Process Existing
  */
 router.post('/process-existing', async (req, res) => {
-    const { filePath, clientName, projectName, quotationNumber, tags } = req.body;
+    const { filePath, clientName, projectName, quotationNumber, tags, description } = req.body;
     const normalizedPath = filePath.replace(/\\/g, '/');
 
     if (!fs.existsSync(normalizedPath)) {
@@ -81,7 +78,6 @@ router.post('/process-existing', async (req, res) => {
     }
 
     try {
-        const db = getDb();
         const stats = fs.statSync(normalizedPath);
 
         if (stats.isDirectory()) {
@@ -99,6 +95,7 @@ router.post('/process-existing', async (req, res) => {
             project: projectName || 'Internal',
             qn: quotationNumber || 'N/A',
             tags: tags ? (Array.isArray(tags) ? tags : tags.split(',').map(t => t.trim())) : [],
+            description: description || '',
             originalId
         });
 
@@ -137,6 +134,17 @@ router.get('/bulk-queue-status', async (req, res) => {
 
         res.json({ success: true, counts });
     } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Alias for global store synchronization
+router.get('/status', async (req, res) => {
+    try {
+        const { fileIngestionQueue } = require('../services/queueService');
+        const jobs = await fileIngestionQueue.getJobs(['active', 'waiting', 'failed', 'completed'], 0, 50);
+        res.json({ success: true, processes: jobs });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
 });
 
 router.get('/preview', (req, res) => {

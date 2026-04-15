@@ -36,11 +36,18 @@ router.get('/', async (req, res) => {
  * Fetches all documents for a specific client.
  */
 router.get('/:clientName/documents', async (req, res) => {
-    const { clientName } = req.params;
+        const { clientName } = req.params;
+        const { fileType } = req.query;
     try {
         const db = getDb();
+        const query = { client: clientName };
+        
+        if (fileType && fileType !== 'All') {
+            query.name = new RegExp(`\\.${fileType}$`, 'i');
+        }
+
         const docs = await db.collection('documents')
-            .find({ client: clientName })
+            .find(query)
             .sort({ date: -1 })
             .toArray();
 

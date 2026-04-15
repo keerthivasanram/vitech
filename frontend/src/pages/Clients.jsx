@@ -75,6 +75,7 @@ const ClientsPage = () => {
     const [selectedClient, setSelectedClient] = useState(null)
     const [clientDocs, setClientDocs] = useState([])
     const [fileTypeFilter, setFileTypeFilter] = useState('All')
+    const [subSearch, setSubSearch] = useState('') // New state for searching within client docs
 
     useEffect(() => {
         fetchClients()
@@ -163,6 +164,8 @@ const ClientsPage = () => {
                         <input 
                             type="text" 
                             placeholder="Search within client..."
+                            value={subSearch}
+                            onChange={(e) => setSubSearch(e.target.value)}
                             className="bg-white border border-slate-200 py-2.5 pl-11 pr-6 text-[10px] text-slate-900 uppercase font-black tracking-widest outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/10 transition-all w-64 rounded-xl shadow-sm"
                         />
                     </div>
@@ -170,14 +173,18 @@ const ClientsPage = () => {
 
                 {/* File List */}
                 <div className="space-y-4">
-                    {clientDocs.length > 0 ? (
-                        clientDocs.map(doc => (
-                            <PortalFileRow 
-                                key={doc.id} 
-                                doc={doc} 
-                                onPreview={() => window.open(getApiUrl(`/api/upload/preview?path=${encodeURIComponent(doc.path)}`), '_blank')} 
-                            />
-                        ))
+                    {clientDocs
+                        .filter(doc => (doc.name || '').toLowerCase().includes(subSearch.toLowerCase()))
+                        .length > 0 ? (
+                        clientDocs
+                            .filter(doc => (doc.name || '').toLowerCase().includes(subSearch.toLowerCase()))
+                            .map(doc => (
+                                <PortalFileRow 
+                                    key={doc.id} 
+                                    doc={doc} 
+                                    onPreview={() => window.open(getApiUrl(`/api/upload/preview?path=${encodeURIComponent(doc.path)}`), '_blank')} 
+                                />
+                            ))
                     ) : (
                         <div className="py-32 text-center border-2 border-dashed border-slate-200 rounded-[3rem] bg-slate-50/50">
                             <FileText className="w-12 h-12 text-slate-200 mx-auto mb-4" />

@@ -39,8 +39,14 @@ const initDb = async () => {
         // but we can try to define it here if the environment supports it.
         console.log('[DB] Essential indexes verified/created.');
 
+        // Index: Assets (CAD / IMAGE files — metadata only, no text content)
+        await db.collection('assets').createIndex({ fileName: 1 });
+        await db.collection('assets').createIndex({ type: 1 });
+        await db.collection('assets').createIndex({ 'metadata.client': 1, 'metadata.project': 1 });
+        await db.collection('assets').createIndex({ 'metadata.uploadedAt': -1 });
+
         // Index: Processing Queue
-        await db.collection('processing_queue').createIndex({ file_path: 1 }, { unique: true });
+        await db.collection('processing_queue').createIndex({ file_path: 1 });
         await db.collection('processing_queue').createIndex({ status: 1 });
 
         // Index: Search Logs

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { Search, Filter, FileText, ChevronRight, Hash, Calendar, Layers, ExternalLink, X, Eye, Download, Maximize2, Clock, Building2, FileType, LayoutGrid, Brain, Sparkles, Trash2 } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { getApiUrl, GITHUB_HEADERS } from '../config/apiConfig'
+import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig'
 
 const INDUSTRIAL_CATEGORIES = [
     'PAINT BOOTH', 'HOT AIR OVEN', 'POWDER COATING BOOTH', 'POWDER RECOVERY SYSTEM',
@@ -19,13 +19,14 @@ const SUB_TYPES = [
 
 const SearchResult = ({ id, name, path, date, client, project, tags, machine_category, power_hp, technical_model, chunk_text, score, query, onPreview }) => {
     const ext = name.split('.').pop().toLowerCase();
-    const typeStyles = {
-        pdf: 'text-red-500 border-red-500/20 bg-red-50',
-        docx: 'text-blue-500 border-blue-500/20 bg-blue-50',
-        xlsx: 'text-emerald-500 border-emerald-500/20 bg-emerald-50',
-        txt: 'text-amber-500 border-amber-500/20 bg-amber-50',
-        pptx: 'text-orange-500 border-orange-500/20 bg-orange-50'
-    }[ext] || 'text-slate-500 border-slate-200 bg-slate-50';
+    let typeStyles = 'text-slate-500 border-slate-200 bg-slate-50';
+    if (['pdf'].includes(ext)) typeStyles = 'text-red-500 border-red-500/20 bg-red-50';
+    else if (['docx', 'doc'].includes(ext)) typeStyles = 'text-blue-500 border-blue-500/20 bg-blue-50';
+    else if (['xlsx', 'xls', 'csv'].includes(ext)) typeStyles = 'text-emerald-500 border-emerald-500/20 bg-emerald-50';
+    else if (['txt'].includes(ext)) typeStyles = 'text-amber-500 border-amber-500/20 bg-amber-50';
+    else if (['pptx', 'ppt'].includes(ext)) typeStyles = 'text-orange-500 border-orange-500/20 bg-orange-50';
+    else if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'tiff', 'tif', 'svg'].includes(ext)) typeStyles = 'text-purple-500 border-purple-500/20 bg-purple-50';
+    else if (['dwg', 'dxf', 'step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(ext)) typeStyles = 'text-orange-500 border-orange-500/20 bg-orange-50';
 
     const renderHighlightedText = (text, queryStr) => {
         if (!queryStr || !text) return text;
@@ -123,8 +124,10 @@ const SearchResult = ({ id, name, path, date, client, project, tags, machine_cat
 
 const PreviewModal = ({ doc, onClose }) => {
     const fileExt = doc.name.split('.').pop().toLowerCase();
-    const isRenderable = ['pdf', 'txt', 'jpg', 'jpeg', 'png', 'gif', 'docx', 'xlsx', 'pptx', 'ppt'].includes(fileExt);
-    const [viewMode, setViewMode] = useState(isRenderable ? 'original' : 'neural');
+    const isImage = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg'].includes(fileExt);
+    const isCad = ['dwg', 'dxf', 'step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(fileExt);
+    const isRenderable = ['pdf', 'txt', 'docx', 'xlsx', 'pptx', 'ppt'].includes(fileExt) || isImage;
+    const [viewMode, setViewMode] = useState((isRenderable || isCad) ? 'original' : 'neural');
 
     useEffect(() => {
         document.body.style.overflow = 'hidden';
@@ -179,27 +182,66 @@ const PreviewModal = ({ doc, onClose }) => {
                 <div className="flex-1 w-full bg-slate-200 relative overflow-hidden flex flex-col">
                     {viewMode === 'original' ? (
                         isRenderable ? (
-                            <div className="flex-1 w-full relative">
-                                <iframe src={`${fileUrl}#toolbar=0`} className="w-full h-full border-none bg-slate-200" title="Document Preview" />
-                                {['docx', 'xlsx', 'pptx', 'ppt'].includes(fileExt) && (
-                                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-50/80 backdrop-blur-sm z-20 transition-all opacity-0 hover:opacity-100 p-4">
-                                        <div className="p-8 bg-white border border-slate-200 shadow-xl rounded-2xl flex flex-col items-center text-center max-w-sm">
-                                            <ExternalLink className="w-10 h-10 text-primary mb-4" />
-                                            <h3 className="text-base font-bold text-slate-800 mb-2">Native Preview Recommended</h3>
-                                            <p className="text-xs text-slate-500 mb-6">
-                                                Office documents display best when downloaded or opened in a native viewer.
-                                            </p>
-                                            <button 
-                                                onClick={() => window.open(fileUrl, '_blank')}
-                                                className="w-full py-3 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover shadow-md transition-all"
-                                            >
-                                                Open Externally
-                                            </button>
+                            isImage ? (
+                                <div className="flex-1 w-full h-full flex flex-col items-center justify-center bg-slate-900/5 p-4 sm:p-12">
+                                    <div className="w-full h-full flex items-center justify-center p-4 bg-white border border-slate-200 rounded-3xl shadow-xl overflow-hidden relative group">
+                                        <div className="absolute inset-0 bg-slate-900/0 p-4 opacity-0 group-hover:opacity-100 transition-opacity flex items-start justify-end">
+                                            <a href={fileUrl} download={doc.name} className="p-3 bg-white/90 backdrop-blur text-slate-800 rounded-xl shadow-lg border border-slate-200 hover:text-primary transition-colors z-20 flex items-center gap-2 text-xs font-bold uppercase tracking-widest">
+                                                <Download className="w-4 h-4" /> Download
+                                            </a>
                                         </div>
+                                        <img src={fileUrl} alt={doc.name} className="max-w-full max-h-full object-contain rounded-xl transition-transform duration-500 group-hover:scale-[1.01]" />
                                     </div>
-                                )}
-                            </div>
+                                </div>
+                            ) : (
+                                <div className="flex-1 w-full relative">
+                                    <iframe src={`${fileUrl}#toolbar=0`} className="w-full h-full border-none bg-slate-200" title="Document Preview" />
+                                    {['docx', 'xlsx', 'pptx', 'ppt'].includes(fileExt) && (
+                                        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-50/80 backdrop-blur-sm z-20 transition-all opacity-0 hover:opacity-100 p-4">
+                                            <div className="p-8 bg-white border border-slate-200 shadow-xl rounded-2xl flex flex-col items-center text-center max-w-sm">
+                                                <ExternalLink className="w-10 h-10 text-primary mb-4" />
+                                                <h3 className="text-base font-bold text-slate-800 mb-2">Native Preview Recommended</h3>
+                                                <p className="text-xs text-slate-500 mb-6">
+                                                    Office documents display best when downloaded or opened in a native viewer.
+                                                </p>
+                                                <a 
+                                                    href={fileUrl}
+                                                    download={doc.name}
+                                                    className="w-full py-3 flex justify-center items-center gap-2 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover shadow-md transition-all"
+                                                >
+                                                    <Download className="w-4 h-4" /> Download File
+                                                </a>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            )
                         ) : (
+                            isCad ? (
+                                <div className="flex-1 w-full h-full flex flex-col items-center justify-center bg-slate-50 p-6 text-center">
+                                    <div className="w-20 h-20 sm:w-24 sm:h-24 bg-orange-100 rounded-3xl flex items-center justify-center mb-6 shadow-inner border border-orange-200">
+                                        <Layers className="w-10 h-10 sm:w-12 sm:h-12 text-orange-500" />
+                                    </div>
+                                    <h3 className="text-xl sm:text-2xl font-black text-slate-800 mb-3 tracking-tight uppercase px-4 break-words">{doc.name}</h3>
+                                    <div className="flex items-center gap-3 mb-6 bg-white px-4 py-2 rounded-full border border-slate-200 shadow-sm">
+                                        <span className="text-[10px] font-black text-orange-500 uppercase tracking-widest">{fileExt} FORMAT</span>
+                                        <div className="w-1 h-1 rounded-full bg-slate-300" />
+                                        <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">{doc.client || 'Unknown Client'}</span>
+                                    </div>
+                                    <p className="text-xs sm:text-sm font-medium text-slate-500 mb-10 max-w-md leading-relaxed px-4">
+                                        Proprietary CAD files cannot be visualized fully within the browser. Please download the file to examine its technical contents natively.
+                                    </p>
+                                    <div className="flex flex-col sm:flex-row items-center gap-4 w-full sm:w-auto px-4">
+                                        <a href={fileUrl} download={doc.name} className="w-full sm:w-auto flex items-center justify-center gap-2 px-8 py-4 bg-orange-500 text-white text-[10px] sm:text-xs font-black uppercase tracking-widest rounded-2xl shadow-[0_8px_20px_rgba(249,115,22,0.3)] hover:-translate-y-1 hover:shadow-[0_12px_25px_rgba(249,115,22,0.4)] transition-all">
+                                            <Download className="w-5 h-5" />
+                                            Download Asset
+                                        </a>
+                                        <button onClick={() => setViewMode('neural')} className="w-full sm:w-auto px-8 py-4 bg-white border border-slate-200 text-slate-600 text-[10px] sm:text-xs font-black uppercase tracking-widest rounded-2xl shadow-sm hover:border-orange-500 hover:text-orange-500 transition-colors">
+                                            View Metadata
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : (
                             <div className="flex-1 w-full flex flex-col items-center justify-center p-6 text-center bg-slate-50">
                                 <Sparkles className="w-12 h-12 text-primary animate-pulse mb-4" />
                                 <h3 className="text-lg font-bold text-slate-800 mb-2">Preview Unavailable</h3>
@@ -217,6 +259,7 @@ const PreviewModal = ({ doc, onClose }) => {
                                     </button>
                                 </div>
                             </div>
+                        )
                         )
                     ) : (
                         <div className="flex-1 w-full bg-slate-50 overflow-y-auto custom-scrollbar flex justify-center p-4 sm:p-8">
@@ -295,7 +338,7 @@ const SearchPage = () => {
         try {
             const response = await fetch(getApiUrl('/api/chat'), { 
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...GITHUB_HEADERS },
+                headers: { 'Content-Type': 'application/json', ...NGROK_HEADERS },
                 body: JSON.stringify({ 
                     query: "Synthesize a professional summary answering this query based on the retrieved context: " + searchQuery,
                     history: []
@@ -357,7 +400,7 @@ const SearchPage = () => {
             try {
                 const response = await fetch(getApiUrl('/api/semantic-search'), {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', ...GITHUB_HEADERS },
+                    headers: { 'Content-Type': 'application/json', ...NGROK_HEADERS },
                     signal: searchControllerRef.current.signal,
                     body: JSON.stringify({ 
                         query: query || '*', 
@@ -640,7 +683,9 @@ const SearchPage = () => {
                                             { label: 'PDF', ext: 'pdf', color: 'bg-red-500 shadow-red-500/20' },
                                             { label: 'DOCX', ext: 'docx', color: 'bg-blue-500 shadow-blue-500/20' },
                                             { label: 'XLSX', ext: 'xlsx', color: 'bg-emerald-500 shadow-emerald-500/20' },
-                                            { label: 'TXT', ext: 'txt', color: 'bg-amber-500 shadow-amber-500/20' }
+                                            { label: 'TXT', ext: 'txt', color: 'bg-amber-500 shadow-amber-500/20' },
+                                            { label: 'CAD', ext: 'cad', color: 'bg-orange-500 shadow-orange-500/20' },
+                                            { label: 'IMAGES', ext: 'images', color: 'bg-purple-500 shadow-purple-500/20' }
                                         ].map(item => (
                                             <button
                                                 key={item.label}
@@ -713,7 +758,20 @@ const SearchPage = () => {
                         ) : filteredDocs.length > 0 ? (
                             <div className="space-y-4 bg-white/40 p-4 md:p-6 rounded-[2rem] md:rounded-[2.5rem] border border-slate-200/50 shadow-[0_20px_60px_-15px_rgba(0,0,0,0.05)] w-full overflow-hidden">
                                 {filteredDocs.map((doc, idx) => (
-                                    <SearchResult key={doc.id || idx} {...doc} query={query} onPreview={() => setSelectedDoc(doc)} />
+                                    <SearchResult 
+                                        key={doc.id || idx} 
+                                        {...doc} 
+                                        query={query} 
+                                        onPreview={() => {
+                                            const fileExt = doc.name.split('.').pop().toLowerCase();
+                                            const isCad = ['dwg', 'dxf', 'step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(fileExt);
+                                            if (isCad) {
+                                                navigate(`/cad-preview/${doc.id}`);
+                                            } else {
+                                                setSelectedDoc(doc);
+                                            }
+                                        }} 
+                                    />
                                 ))}
                             </div>
                         ) : !isLoading && (query.trim() || activeFilter !== 'All') ? (

@@ -9,7 +9,7 @@ const { enqueueDocument } = require('./queueService');
  * @returns {Promise<{total: number, added: number}>}
  */
 const scanFolder = async (folderPath, metadata = {}) => {
-  const supportedExtensions = ['.pdf', '.docx', '.doc', '.txt', '.csv', '.xlsx', '.xls', '.pptx'];
+  const supportedExtensions = ['.pdf', '.docx', '.doc', '.txt', '.csv', '.xlsx', '.xls', '.pptx', '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.svg', '.dwg', '.dxf', '.step', '.stp', '.iges', '.igs', '.stl', '.obj'];
   let totalFiles = 0;
   let addedFiles = 0;
   const database = db.getDb();
@@ -65,7 +65,7 @@ const scanFolder = async (folderPath, metadata = {}) => {
  * @returns {Promise<{total: number, counts: Object}>}
  */
 const previewFolder = async (folderPath) => {
-  const supportedExtensions = ['.pdf', '.docx', '.doc', '.txt', '.csv', '.xlsx', '.xls', '.pptx'];
+  const supportedExtensions = ['.pdf', '.docx', '.doc', '.txt', '.csv', '.xlsx', '.xls', '.pptx', '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.svg', '.dwg', '.dxf', '.step', '.stp', '.iges', '.igs', '.stl', '.obj'];
   let totalFiles = 0;
   const counts = {};
 

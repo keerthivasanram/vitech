@@ -3,6 +3,13 @@ import { Clock, FileText, ArrowRight, FolderOpen, Filter, Search, Inbox } from '
 import { Link } from 'react-router-dom'
 import { getApiUrl } from '../config/apiConfig'
 
+const CAD_EXTENSIONS = new Set(['dwg', 'dxf', 'step', 'stp', 'iges', 'igs', 'stl', 'obj']);
+
+const getPreviewRoute = (file) => {
+    const ext = (file.name || '').split('.').pop().toLowerCase();
+    return CAD_EXTENSIONS.has(ext) ? `/cad-preview/${file.id}` : `/preview/${file.id}`;
+};
+
 const RecentFiles = () => {
     const [recentFiles, setRecentFiles] = useState([])
     const [loading, setLoading] = useState(true)
@@ -47,7 +54,7 @@ const RecentFiles = () => {
                         {recentFiles.map(file => (
                             <Link
                                 key={file.id}
-                                to={`/preview/${file.id}`}
+                                to={getPreviewRoute(file)}
                                 className="premium-card bg-white border border-slate-200 shadow-sm p-6 flex items-center justify-between hover:border-primary/40 group animate-page-in mb-3 transition-all"
                             >
                                 <div className="flex items-center gap-6">

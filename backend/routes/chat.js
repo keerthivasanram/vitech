@@ -22,9 +22,11 @@ router.post('/', async (req, res) => {
 
     // Set SSE headers IMMEDIATELY so the frontend ReadableStream always works
     res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Pragma', 'no-cache');
     res.flushHeaders();
 
     // FAST INTERCEPT — Strip UI auto-prompt & Greetings
@@ -37,9 +39,9 @@ router.post('/', async (req, res) => {
     if (GREETINGS.some(g => lowerQuery === g || lowerQuery.startsWith(g + ' ') || lowerQuery.endsWith(' ' + g))) {
         console.log('[AI_CHAT] Fast intercept: greeting detected.');
         const fastResp = "Hello! I am the **Vitech Neural Engine** — an offline AI assistant for your engineering document registry. I can help you:\n\n- **Search documents** by keyword, client, or project\n- **List all files** in the database\n- **Count documents** in the registry\n- **Find technical specs** like HP, dimensions, machine categories\n\nTry asking: *\"list files\"*, *\"how many documents\"*, or *\"find paint booth specs\"*";
-        for (const word of fastResp.split(' ')) {
-            res.write(`data: ${JSON.stringify({ type: 'content', text: word + ' ' })}\n\n`);
-        }
+        
+        // Single bundled write to prevent TCP/Proxy truncation
+        res.write(`data: ${JSON.stringify({ type: 'content', text: fastResp })}\n\n`);
         res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
         return res.end();
     }

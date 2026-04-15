@@ -64,35 +64,32 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '100mb' }));
 app.use(express.urlencoded({ limit: '100mb', extended: true }));
-// Static uploads folder removed as per DB-only storage policy
-
+// Expose uploads directory statically as requested
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 // Routes
-const uploadRouter = require('./routes/upload');
-const searchRouter = require('./routes/search');
-const contentSearchRouter = require('./routes/contentSearch');
-const syncRouter = require('./routes/sync');
-const adminRouter = require('./routes/admin');
+const uploadRouter  = require('./routes/upload');
+const searchRouter  = require('./routes/search');
+const adminRouter   = require('./routes/admin');
 const settingsRouter = require('./routes/settings');
-const chatRouter = require('./routes/chat');
+const chatRouter    = require('./routes/chat');
 const clientsRouter = require('./routes/clients');
 
-app.use('/api/upload', uploadRouter);
+app.use('/api/upload',          uploadRouter);
 app.use('/api/semantic-search', searchRouter);
-app.use('/api/content-search', contentSearchRouter);
-app.use('/api/sync', syncRouter);
-app.use('/api/admin', adminRouter);
-app.use('/api/settings', settingsRouter);
-app.use('/api/chat', chatRouter);
-app.use('/api/clients', clientsRouter);
+app.use('/api/admin',           adminRouter);
+app.use('/api/settings',        settingsRouter);
+app.use('/api/chat',            chatRouter);
+app.use('/api/clients',         clientsRouter);
 
 // Standard Metadata Search (SQL ILIKE)
 app.get('/api/documents', async (req, res) => {
     const { query } = req.query;
     try {
         const database = db.getDb();
-        const filter = {};
+        const docFilter = {};
+        const assetFilter = {};
         if (query) {
-            filter.$or = [
+            docFilter.$or = [
                 { name: { $regex: query, $options: 'i' } },
                 { client: { $regex: query, $options: 'i' } },
                 { project: { $regex: query, $options: 'i' } },
@@ -100,12 +97,28 @@ app.get('/api/documents', async (req, res) => {
                 { extracted_text: { $regex: query, $options: 'i' } },
                 { tags: { $in: [new RegExp(query, 'i')] } }
             ];
+            assetFilter.$or = [
+                { fileName: { $regex: query, $options: 'i' } },
+                { "metadata.client": { $regex: query, $options: 'i' } },
+                { "metadata.project": { $regex: query, $options: 'i' } },
+                { "metadata.description": { $regex: query, $options: 'i' } },
+                { type: { $regex: query, $options: 'i' } }
+            ];
         }
 
-        const docs = await database.collection('documents')
-            .find(filter)
+        const docsPromise = database.collection('documents')
+            .find(docFilter)
             .sort({ date: -1, _id: -1 })
+            .limit(100)
             .toArray();
+
+        const assetsPromise = database.collection('assets')
+            .find(assetFilter)
+            .sort({ "metadata.uploadedAt": -1, _id: -1 })
+            .limit(100)
+            .toArray();
+
+        const [docs, assets] = await Promise.all([docsPromise, assetsPromise]);
         
         const formattedDocs = docs.map(row => ({
             id: row.original_id || row._id.toString(),
@@ -119,9 +132,29 @@ app.get('/api/documents', async (req, res) => {
             size: row.size,
             status: row.status,
             date: row.date ? new Date(row.date).toISOString().split('T')[0] : 'N/A',
+            createdAt: row.date || new Date().toISOString(),
             extractedText: row.extracted_text
         }));
-        res.json(formattedDocs);
+
+        const formattedAssets = assets.map(row => ({
+            id: row.originalId || row._id.toString(),
+            db_id: row._id,
+            name: row.fileName,
+            path: row.filePath || row.fileName,
+            client: row.metadata?.client || 'Unknown',
+            project: row.metadata?.project || 'General',
+            qn: 'N/A',
+            tags: [row.type],
+            size: row.metadata?.size,
+            status: 'Indexed',
+            date: row.metadata?.uploadedAt ? new Date(row.metadata.uploadedAt).toISOString().split('T')[0] : 'N/A',
+            createdAt: row.metadata?.uploadedAt || new Date().toISOString(),
+            extractedText: row.metadata?.description || `Asset of type ${row.type}`
+        }));
+
+        const combined = [...formattedDocs, ...formattedAssets].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+        res.json(combined);
     } catch (err) {
         console.error('[DB_FETCH_ERROR]:', err);
         res.status(500).json({ error: 'Database fetch failed' });
@@ -161,6 +194,43 @@ app.get('/api/preview/:id', async (req, res) => {
     } catch (err) {
         console.error('[PREVIEW_API_ERROR]:', err);
         res.status(500).json({ error: 'Preview fetch failed' });
+    }
+});
+
+// Standalone Asset API (CAD/Images)
+app.get('/api/asset/:id', async (req, res) => {
+    const { id } = req.params;
+    try {
+        const database = db.getDb();
+        const { ObjectId } = require('mongodb');
+        let doc = await database.collection('assets').findOne({ originalId: id });
+        if (!doc) {
+            try {
+                const oid = (typeof id === 'string' && id.length === 24) ? new ObjectId(id) : null;
+                if (oid) doc = await database.collection('assets').findOne({ _id: oid });
+            } catch (e) {}
+        }
+        if (!doc && !isNaN(id)) {
+             doc = await database.collection('assets').findOne({ _id: Number(id) });
+        }
+        if (!doc) {
+             doc = await database.collection('assets').findOne({ _id: id });
+        }
+
+        if (!doc) {
+            return res.status(404).json({ error: "Asset not found in registry" });
+        }
+
+        res.json({ 
+            fileId: doc.originalId || doc._id.toString(),
+            fileName: doc.fileName,
+            fileUrl: `/api/upload/preview?path=${encodeURIComponent(doc.filePath || doc.fileName)}`,
+            type: doc.type || "CAD",
+            metadata: doc.metadata || {}
+        });
+    } catch (err) {
+        console.error('[ASSET_API_ERROR]:', err);
+        res.status(500).json({ error: 'Asset fetch failed' });
     }
 });
 

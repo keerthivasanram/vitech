@@ -80,6 +80,36 @@ const EnterpriseUpload = () => {
 
     const showModal = (config) => setModal({ ...config, isOpen: true });
     const closeModal = () => setModal(prev => ({ ...prev, isOpen: false }));
+    const pollingRef = useRef(null);
+
+    // [RESURRECTION LOGIC] Check for active background tasks on mount
+    React.useEffect(() => {
+        const checkInitialStatus = async () => {
+            try {
+                const response = await fetch(getApiUrl('/api/upload/bulk-queue-status'), {
+                    headers: { 'ngrok-skip-browser-warning': '1' }
+                });
+                const data = await response.json();
+                if (data.success && (data.counts.pending > 0 || data.counts.processing > 0)) {
+                    console.log("[SYSTEM] Resuming process visibility: ", data.counts);
+                    setUploading(true);
+                    setQueueStatus(data.counts);
+                    const progress = data.counts.total > 0 
+                        ? Math.round(((data.counts.completed + data.counts.failed) / data.counts.total) * 100) 
+                        : 0;
+                    setUploadProgress(progress);
+                    startBulkPolling(); // Restart monitoring
+                }
+            } catch (err) {
+                console.error('Initial status check failed:', err);
+            }
+        };
+
+        checkInitialStatus();
+        return () => {
+            if (pollingRef.current) clearInterval(pollingRef.current);
+        };
+    }, []);
     
     // Auto-calculate stats when files are selected in Standard Mode
     React.useEffect(() => {
@@ -126,7 +156,7 @@ const EnterpriseUpload = () => {
         setDragActive(e.type === "dragenter" || e.type === "dragover")
     }
 
-    const SUPPORTED_EXTS = ['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.txt', '.csv'];
+    const SUPPORTED_EXTS = ['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.txt', '.csv', '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.svg', '.dwg', '.dxf', '.step', '.stp', '.iges', '.igs', '.stl', '.obj'];
     const filterFiles = (files) => {
         return files.filter(f => {
             const ext = f.name.substring(f.name.lastIndexOf('.')).toLowerCase();
@@ -189,40 +219,56 @@ const EnterpriseUpload = () => {
                     })
 
                     try {
-                        const response = await fetch(getApiUrl('/api/upload'), {
-                            method: 'POST',
-                            headers: {
-                                'ngrok-skip-browser-warning': '1' // Tell ngrok to bypass its splash screen
-                            },
-                            body: formData
-                        })
-                        const data = await response.json()
-                        if (response.ok) {
-                            successCount++;
-                            setProcessedFiles(prev => [...prev, { name: file.name, status: 'success' }])
-                        } else {
-                            failCount++;
-                            setProcessedFiles(prev => [...prev, { name: file.name, status: 'failed', error: data.error }])
-                        }
-                    } catch (err) {
-                        failCount++;
-                        console.error('File Upload Error:', err);
-                        setProcessedFiles(prev => [...prev, { name: file.name, status: 'failed', error: 'Neural Link Loss' }])
-                    }
-                    
-                    setUploadProgress(Math.round(((i + 1) / selectedFiles.length) * 100))
-                }
+                        const xhr = new XMLHttpRequest();
+                        xhr.open('POST', getApiUrl('/api/upload'), true);
+                        xhr.setRequestHeader('ngrok-skip-browser-warning', '1');
+                        
+                        xhr.upload.onprogress = (e) => {
+                            if (e.lengthComputable) {
+                                const fileProgress = (e.loaded / e.total) * 100;
+                                const overallProgress = Math.round(((i * 100) + fileProgress) / selectedFiles.length);
+                                setUploadProgress(overallProgress);
+                            }
+                        };
 
-                if (successCount > 0) {
-                    showModal({
-                        type: 'success',
-                        title: 'Success',
-                        message: `Indexed ${successCount} assets.`,
-                        confirmText: 'Acknowledge',
-                        onConfirm: closeModal
-                    });
-                    setSelectedFiles([])
+                        const response = await new Promise((resolve, reject) => {
+                            xhr.onload = () => {
+                                try {
+                                    resolve({ ok: xhr.status >= 200 && xhr.status < 300, data: JSON.parse(xhr.responseText) });
+                                } catch(e) {
+                                    resolve({ ok: xhr.status >= 200 && xhr.status < 300, data: {} });
+                                }
+                            };
+                            xhr.onerror = () => reject(new Error('Upload failed'));
+                            xhr.send(formData);
+                        });
+
+                        const data = response.data;
+                    if (response.ok) {
+                        successCount++;
+                        setProcessedFiles(prev => [...prev, { name: file.name, status: 'queued' }])
+                    } else {
+                        failCount++;
+                        setProcessedFiles(prev => [...prev, { name: file.name, status: 'failed', error: data.error }])
+                    }
+                } catch (err) {
+                    failCount++;
+                    console.error('File Upload Error:', err);
+                    setProcessedFiles(prev => [...prev, { name: file.name, status: 'failed', error: 'Neural Link Loss' }])
                 }
+            }
+
+            if (successCount > 0) {
+                showModal({
+                    type: 'success',
+                    title: 'Standard Batch Queued',
+                    message: `${successCount} assets added to the background ingestion stream.`,
+                    confirmText: 'Monitor Progress',
+                    onConfirm: closeModal
+                });
+                setSelectedFiles([])
+                startBulkPolling() // Start monitoring the shared queue
+            }
             } else {
                 // Bulk Server Side Indexing
                 if (!metadata.directPath) return
@@ -315,39 +361,50 @@ const EnterpriseUpload = () => {
         });
     }
 
-    const startBulkPolling = () => {
-        const interval = setInterval(async () => {
+    const startBulkPolling = (client = metadata.clientName, project = metadata.projectName) => {
+        if (pollingRef.current) clearInterval(pollingRef.current);
+        
+        pollingRef.current = setInterval(async () => {
             try {
-                const response = await fetch(getApiUrl(`/api/upload/bulk-queue-status?client=${metadata.clientName}&project=${metadata.projectName}`), {
+                // Use provided filters or fallback to global status
+                const url = (client || project) 
+                    ? getApiUrl(`/api/upload/bulk-queue-status?client=${client}&project=${project}`)
+                    : getApiUrl('/api/upload/bulk-queue-status');
+
+                const response = await fetch(url, {
                     headers: { 'ngrok-skip-browser-warning': '1' }
-                })
-                const data = await response.json()
+                });
+                const data = await response.json();
                 if (data.success) {
-                    setQueueStatus(data.counts)
-                    setFailedFilesLog(data.failedFiles || [])
+                    setQueueStatus(data.counts);
+                    setFailedFilesLog(data.failedFiles || []);
                     const progress = data.counts.total > 0 
                         ? Math.round(((data.counts.completed + data.counts.failed) / data.counts.total) * 100) 
-                        : 0
-                    setUploadProgress(progress)
+                        : 0;
+                    setUploadProgress(progress);
                     
                     if (progress >= 100 || (data.counts.pending === 0 && data.counts.processing === 0)) {
-                        clearInterval(interval)
-                        setUploading(false)
+                        clearInterval(pollingRef.current);
+                        pollingRef.current = null;
+                        setUploading(false);
                     }
                 }
             } catch (err) {
-                console.error('Polling error:', err)
-                clearInterval(interval)
-                setUploading(false)
+                console.error('Polling error:', err);
+                clearInterval(pollingRef.current);
+                pollingRef.current = null;
+                setUploading(false);
             }
-        }, 3000)
-    }
+        }, 3000);
+    };
 
     const getFileIcon = (ext) => {
         ext = ext.toLowerCase()
         if (['xlsx', 'xls', 'csv'].includes(ext)) return <FileSpreadsheet className="w-5 h-5 text-emerald-500" />
         if (ext === 'pdf') return <File className="w-5 h-5 text-red-500" />
         if (['doc', 'docx'].includes(ext)) return <File className="w-5 h-5 text-blue-500" />
+        if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg', 'tiff', 'tif'].includes(ext)) return <Image className="w-5 h-5 text-purple-500" />
+        if (['dwg', 'dxf', 'step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(ext)) return <Cpu className="w-5 h-5 text-orange-500" />
         return <File className="w-5 h-5 text-slate-400" />
     }
 
@@ -443,7 +500,7 @@ const EnterpriseUpload = () => {
                                         <FileUp className="w-8 h-8 text-slate-400 group-hover:text-primary" />
                                     </div>
                                     <h3 className="text-xl font-black text-slate-800 uppercase tracking-tighter mb-2">Drop local documents here</h3>
-                                    <p className="text-[10px] text-slate-500 font-black uppercase tracking-widest mb-8">PDF, DOCX, PPTX, PPT, XLSX, TXT (MAX 100MB)</p>
+                                    <p className="text-[10px] text-slate-500 font-black uppercase tracking-widest mb-8">PDF, DOCX, PPTX, XLSX, TXT, CAD, IMAGES (MAX 100MB)</p>
                                     <div className="flex flex-col sm:flex-row items-center gap-4">
                                         <button 
                                             onClick={() => fileInputRef.current.click()}
@@ -463,7 +520,7 @@ const EnterpriseUpload = () => {
                                         ref={fileInputRef} 
                                         onChange={onFileSelect} 
                                         multiple
-                                        accept=".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.txt,.csv"
+                                        accept=".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.txt,.csv,.jpg,.jpeg,.png,.gif,.bmp,.webp,.tiff,.tif,.svg,.dwg,.dxf,.step,.stp,.iges,.igs,.stl,.obj"
                                         className="hidden" 
                                     />
                                     <input 

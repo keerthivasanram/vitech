@@ -3,7 +3,7 @@ import { Sparkles, Brain, Shield, Zap, Search } from 'lucide-react';
 import ChatSidebar from './components/ChatSidebar';
 import ChatMessage from './components/ChatMessage';
 import ChatInput from './components/ChatInput';
-import { getApiUrl, GITHUB_HEADERS } from '../../config/apiConfig';
+import { getApiUrl, NGROK_HEADERS } from '../../config/apiConfig';
 
 const AIChatPage = () => {
     const [messages, setMessages] = useState([]);
@@ -52,7 +52,11 @@ const AIChatPage = () => {
             try {
                 const response = await fetch(getApiUrl('/api/chat'), { 
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', ...GITHUB_HEADERS },
+                    headers: { 
+                        'Content-Type': 'application/json',
+                        'Accept': 'text/event-stream',
+                        ...NGROK_HEADERS 
+                    },
                     body: JSON.stringify({ 
                         query: text,
                         history: messages.slice(-10) 
@@ -75,7 +79,10 @@ const AIChatPage = () => {
 
                 while (true) {
                     const { done, value } = await reader.read();
-                    if (done) break;
+                    if (done) {
+                        console.log('[CHAT_STREAM] Reader reported done.');
+                        break;
+                    }
 
                     buffer += decoder.decode(value, { stream: true });
                     const lines = buffer.split('\n');
@@ -85,6 +92,7 @@ const AIChatPage = () => {
                         if (!line.trim().startsWith('data: ')) continue;
                         try {
                             const data = JSON.parse(line.replace('data: ', ''));
+                            console.log('[CHAT_STREAM] Parsed line type:', data.type);
                             
                             if (data.type === 'metadata') {
                                 setMessages(prev => prev.map(m => 
@@ -100,6 +108,7 @@ const AIChatPage = () => {
                                 ));
                             } else if (data.type === 'done') {
                                 receivedDoneBlock = true;
+                                console.log('[CHAT_STREAM] Done block registered!');
                             }
                         } catch (e) {
                             console.warn('[SSE_PARSE_WARN] Failed to parse SSE line:', line);
@@ -107,8 +116,20 @@ const AIChatPage = () => {
                     }
                 }
 
+                console.log('[CHAT_STREAM] Loop exited. Buffer left:', buffer, 'receivedDoneBlock:', receivedDoneBlock);
+
+                // Process remaining buffer just in case
+                if (buffer.trim().startsWith('data: ')) {
+                    try {
+                        const data = JSON.parse(buffer.replace('data: ', ''));
+                        if (data.type === 'done') receivedDoneBlock = true;
+                        console.log('[CHAT_STREAM] Processed final buffer type:', data.type);
+                    } catch(e) {}
+                }
+
                 // If stream ended but we never got the "done" block, it means connection dropped mid-generation
                 if (!receivedDoneBlock) {
+                    console.log('[CHAT_STREAM] Throwing error because !receivedDoneBlock');
                     throw new Error('Stream Connection Severed Mid-Generation');
                 }
 
@@ -136,6 +157,7 @@ const AIChatPage = () => {
                 });
 
             } catch (error) {
+                console.log('[CHAT_STREAM] Error caught in attemptConnection:', error.message);
                 if (error.name === 'AbortError') {
                     console.log('[CHAT_STREAM] Aborted by user');
                 } else if (retryCount < MAX_RETRIES) {
