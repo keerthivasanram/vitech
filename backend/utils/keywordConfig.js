@@ -1,28 +1,200 @@
 /**
  * Domain-specific Keyword Configuration for Industrial Search.
- * Defines product categories, associated synonyms, and document types.
+ * Covers all 24 main equipment categories with sub-types and component synonyms.
  */
 
 const PRODUCT_MAP = {
-    'PAINT BOOTH': ['SPRAY BOOTH', 'PAINTING PLANT', 'ENCLOSURE', 'AIRLESS SPRAY', 'WET TYPE', 'DRY TYPE', 'WATER CURTAIN', 'PAINT SHOP'],
-    'HOT AIR OVEN': ['HEATING CHAMBER', 'DRYING OVEN', 'CURING OVEN', 'LPG BURNER', 'BAKING OVEN', 'GAS FIRED BURNER'],
-    'POWDER COATING': ['POWDER PLANT', 'POWDER BOOTH', 'RECOVERY SYSTEM', 'POWDER CURING', 'COATING GUN'],
-    'SCRUBBER': ['FUME EXTRACTION', 'WET SCRUBBER', 'DRY SCRUBBER', 'POLLUTION CONTROL', 'EMISSION CONTROL', 'ACTIVATED CARBON'],
-    'PRETREATMENT': ['SURFACE TREATMENT', '7 TANK PROCESS', 'DEGREASING', 'PHOSPHATING', 'SPRAY PRETREATMENT', 'DIP PRETREATMENT'],
-    'CONVEYOR': ['OVER HEAD CONVEYOR', 'TROLLEY CONVEYOR', 'FLOOR CONVEYOR', 'MATERIAL HANDLING', 'I-BEAM CONVEYOR'],
-    'AIR SUPPLY UNIT': ['ASU', 'AHU', 'AIR HANDLING', 'FRESH AIR SUPPLY', 'VENTILATION UNIT'],
-    'DUST COLLECTOR': ['DUST EXTRACTION', 'BAG FILTER', 'CYCLONE SEPARATOR', 'POLLUTION SYSTEM'],
-    'HAG BOX': ['HOT AIR GENERATOR', 'COMBUSTION CHAMBER', 'HEAT EXCHANGER']
+    'PAINT BOOTH': [
+        'SPRAY BOOTH', 'PAINTING PLANT', 'PAINT SHOP', 'ENCLOSURE',
+        'AIRLESS SPRAY', 'WET TYPE BOOTH', 'DRY TYPE BOOTH',
+        'WATER CURTAIN BOOTH', 'SIDE DRAFT', 'CROSS DRAFT', 'DOWN DRAFT',
+        'SIDE DRAUGHT', 'CROSS DRAUGHT', 'DOWN DRAUGHT',
+        'WATER CURTAIN', 'PAPER FILTERS', 'BAFFLE', 'CIRCULATION PUMP'
+    ],
+    'HOT AIR OVEN': [
+        'HEATING CHAMBER', 'DRYING OVEN', 'CURING OVEN', 'BAKING OVEN',
+        'LPG BURNER', 'GAS FIRED BURNER', 'LPG FIRED BURNER', 'ELECTRICAL HEATERS',
+        'PAINT DRYING OVEN', 'POWDER CURING OVEN', 'CONVEYORISED OVEN',
+        'CAMEL BACK OVEN', 'BATCH OVEN', 'HEAT TREATMENT OVEN'
+    ],
+    'POWDER COATING BOOTH': [
+        'POWDER PLANT', 'POWDER BOOTH', 'POWDER CURING', 'POWDER COATING GUN',
+        'COATING GUN', 'CONVEYORISED POWDER', 'BATCH POWDER COATING',
+        'ELECTROSTATIC POWDER', 'FLUIDISED BED'
+    ],
+    'POWDER RECOVERY SYSTEM': [
+        'RECOVERY SYSTEM', 'POWDER RECOVERY', 'CYCLONE RECOVERY',
+        'POWDER COLLECTOR', 'SIEVE UNIT', 'VIRGIN POWDER', 'RECLAIM SYSTEM'
+    ],
+    'PRETREATMENT': [
+        'SURFACE TREATMENT', '7 TANK PROCESS', 'DEGREASING', 'PHOSPHATING',
+        'SPRAY PRETREATMENT', 'DIP PRETREATMENT', 'SPRAY TYPE', 'DIP TYPE',
+        'HOIST STRUCTURE', 'AIR AGITATION', 'OIL SKIMMER', 'FUME EXHAUST',
+        'HEADER PIPE', 'RISER PIPE', 'SS HOUSING', 'FILTER PRESS',
+        'TUNNEL PRETREATMENT', 'TRANSPORTER', 'WASHING SYSTEM',
+        'ZINC PHOSPHATING', 'IRON PHOSPHATING', 'CHROMATING', 'PASSIVATION'
+    ],
+    'SCRUBBER': [
+        'FUME EXTRACTION', 'WET SCRUBBER', 'DRY SCRUBBER', 'POLLUTION CONTROL',
+        'EMISSION CONTROL', 'ACTIVATED CARBON', 'PALL RINGS', 'MIST ELIMINATOR',
+        'ACTIVATED CARBON FILTER', 'ACTIVATED CARBON DRY SCRUBBER', 'AIR WASHER'
+    ],
+    'OVER HEAD CONVEYOR': [
+        'OVERHEAD CONVEYOR', 'OHC', 'TROLLEY CONVEYOR', 'FLOOR CONVEYOR',
+        'MATERIAL HANDLING CONVEYOR', 'I-BEAM CONVEYOR', 'POWER AND FREE CONVEYOR',
+        'ENCLOSED TRACK CONVEYOR', 'MONORAIL CONVEYOR'
+    ],
+    'AIR SUPPLY UNIT': [
+        'ASU', 'AHU', 'AIR HANDLING UNIT', 'FRESH AIR SUPPLY UNIT',
+        'FRESH AIR SUPPLY', 'VENTILATION UNIT', 'MAKEUP AIR UNIT',
+        'AIR HANDLING', 'SUPPLY AIR FAN'
+    ],
+    'DUST COLLECTOR': [
+        'DUST EXTRACTION', 'BAG FILTER', 'CYCLONE SEPARATOR', 'POLLUTION SYSTEM',
+        'DUST COLLECTION SYSTEM', 'PULSE JET DUST COLLECTOR', 'CARTRIDGE FILTER',
+        'SUCTION SYSTEM', 'INDUSTRIAL VACUUM'
+    ],
+    'HAG BOX': [
+        'HOT AIR GENERATOR', 'COMBUSTION CHAMBER', 'HEAT EXCHANGER', 'HAG',
+        'DIRECT FIRED HEATER', 'INDIRECT FIRED HEATER'
+    ],
+    'FUME EXTRACTION SYSTEM': [
+        'FUME EXHAUST', 'FUME EXTRACTOR', 'EXHAUST SYSTEM', 'VENTILATION SYSTEM',
+        'FUME HOOD', 'CANOPY HOOD', 'EXTRACTION UNIT'
+    ],
+    'MATERIAL HANDLING SYSTEM': [
+        'MATERIAL HANDLING', 'LOADING SYSTEM', 'UNLOADING SYSTEM',
+        'WORK PIECE HANDLING', 'JIGS AND FIXTURES', 'MONORAIL SYSTEM'
+    ],
+    'HOIST': [
+        'ELECTRIC HOIST', 'MANUAL HOIST', 'CHAIN HOIST', 'WIRE ROPE HOIST',
+        'CHAIN PULLEY BLOCK', 'CPB'
+    ],
+    'FLAME PROOF HOIST': [
+        'FLAMEPROOF HOIST', 'EX HOIST', 'EXPLOSION PROOF HOIST', 'ATEX HOIST',
+        'HAZARDOUS AREA HOIST', 'FLAME PROOF'
+    ],
+    'CRANE': [
+        'EOT CRANE', 'OVERHEAD CRANE', 'JIB CRANE', 'GANTRY CRANE',
+        'WALL CRANE', 'GOLIATH CRANE', 'UNDERSLUNG CRANE', 'BRIDGE CRANE'
+    ],
+    'TROLLEY': [
+        'MANUAL TROLLEY', 'ELECTRIC TROLLEY', 'TRANSFER TROLLEY',
+        'TRANSFER CAR', 'SHUTTLE CAR', 'RAIL TROLLEY'
+    ],
+    'FILTER PRESS': [
+        'PLATE FILTER', 'CHAMBER FILTER PRESS', 'SLUDGE FILTER', 'PRESS FILTER',
+        'DEWATERING PRESS', 'MEMBRANE FILTER PRESS'
+    ],
+    'GRATINGS': [
+        'GRATING', 'FLOOR GRATING', 'STEEL GRATING', 'FRP GRATING',
+        'BAR GRATING', 'SERRATED GRATING', 'MOLDED GRATING'
+    ]
 };
 
 const DOC_TYPES = {
-    'GA DRAWING': ['GA LAYOUT', 'GENERAL ARRANGEMENT', 'DRAWING', 'LAYOUT PLAN', 'GAD'],
-    'OFFER': ['TECHNO COMMERCIAL', 'QUOTATION', 'PROPOSAL', 'COMMERCIAL OFFER', 'PRICE LIST'],
-    'TECHNICAL SPECIFICATION': ['TECH SPEC', 'DATASHEET', 'FEATURES', 'SPECIFICATION SHEET', 'TECHNICAL DETAILS']
+    'GA DRAWING': [
+        'GA LAYOUT', 'GENERAL ARRANGEMENT', 'DRAWING', 'LAYOUT PLAN', 'GAD', 'GA',
+        'PLAN VIEW', 'ELEVATION DRAWING', 'ISOMETRIC'
+    ],
+    'OFFER': [
+        'TECHNO COMMERCIAL', 'TECHNO-COMMERCIAL', 'QUOTATION', 'PROPOSAL',
+        'COMMERCIAL OFFER', 'PRICE LIST', 'COMMERCIAL QUOTE', 'BUDGETARY OFFER'
+    ],
+    'TECHNICAL SPECIFICATION': [
+        'TECH SPEC', 'DATASHEET', 'FEATURES', 'SPECIFICATION SHEET',
+        'TECHNICAL DETAILS', 'TECH SPECIFICATION', 'EQUIPMENT SPECIFICATION'
+    ]
 };
 
 const COMPANY_LIST = [
-    'YONEX', 'ELGI', 'BHARAT GEARS', 'TCS', 'RELIANCE', 'TATA', 'MARUTI', 'MAHINDRA', 'VOLTEX', 'VITECH'
+    'BAKER HUGHES', 'SURIN AUTOMOTIVES', 'ASHOK LEYLAND', 'FORCE MOTORS',
+    'BHARAT GEARS', 'YONEX', 'ELGI', 'BLIX', 'KOBELCO',
+    'RELIANCE', 'TATA', 'MARUTI', 'MAHINDRA', 'VOLTEX', 'VITECH', 'SURIN',
+    'TOYOTA', 'HONDA', 'HYUNDAI', 'FORD', 'BAJAJ', 'HERO', 'TVS',
+    'TCS', 'EICHER'
 ];
 
-module.exports = { PRODUCT_MAP, DOC_TYPES, COMPANY_LIST };
+const EQUIPMENT_COMPANIONS = {
+    'PAINT BOOTH': [
+        'DUST COLLECTOR', 'FUME EXTRACTION SYSTEM', 'OVER HEAD CONVEYOR',
+        'AIR SUPPLY UNIT', 'SCRUBBER', 'EXHAUST FAN', 'EXHAUST DUCT'
+    ],
+    'POWDER COATING BOOTH': [
+        'POWDER RECOVERY SYSTEM', 'DUST COLLECTOR', 'OVER HEAD CONVEYOR',
+        'AIR SUPPLY UNIT', 'EXHAUST FAN'
+    ],
+    'HOT AIR OVEN': [
+        'AIR SUPPLY UNIT', 'DUST COLLECTOR', 'OVER HEAD CONVEYOR', 'BURNER'
+    ],
+    'PRETREATMENT': [
+        'FILTER PRESS', 'SCRUBBER', 'FUME EXTRACTION SYSTEM', 'HOIST'
+    ],
+    'SCRUBBER': [
+        'FUME EXTRACTION SYSTEM', 'DUST COLLECTOR'
+    ],
+};
+
+const COMPOUND_EXPANSIONS = {
+    'paintbooth':          'paint booth',
+    'spraybooth':          'spray booth',
+    'spraybooths':         'spray booth',
+    'paintingbooth':       'paint booth',
+    'paintshop':           'paint shop',
+    'paintingplant':       'painting plant',
+    'powdercoating':       'powder coating',
+    'powdercoatingbooth':  'powder coating booth',
+    'powderbooth':         'powder booth',
+    'powdercuring':        'powder curing',
+    'powderrecovery':      'powder recovery',
+    'dustcollector':       'dust collector',
+    'dustcollection':      'dust collection',
+    'dustextraction':      'dust extraction',
+    'bagfilter':           'bag filter',
+    'pulsejet':            'pulse jet',
+    'overheadconveyor':    'overhead conveyor',
+    'floorconveyor':       'floor conveyor',
+    'surfacetreatment':    'surface treatment',
+    'spraywashing':        'spray washing',
+    'diptype':             'dip type',
+    'spraytype':           'spray type',
+    'hotairoven':          'hot air oven',
+    'hotairgenerator':     'hot air generator',
+    'hagbox':              'hag box',
+    'fumeextraction':      'fume extraction',
+    'fumeextractor':       'fume extractor',
+    'fumescrubber':        'fume scrubber',
+    'wetscrubber':         'wet scrubber',
+    'dryscrubber':         'dry scrubber',
+    'pollutioncontrol':    'pollution control',
+    'airsupply':           'air supply',
+    'airsupplyunit':       'air supply unit',
+    'airhandlingunit':     'air handling unit',
+    'freshairsupply':      'fresh air supply',
+    'materialhandling':    'material handling',
+    'filterpress':         'filter press',
+    'membranefilter':      'membrane filter',
+    'electrichoist':       'electric hoist',
+    'manualhoist':         'manual hoist',
+    'chainhoist':          'chain hoist',
+    'flameproofhoist':     'flame proof hoist',
+    'overheadcrane':       'overhead crane',
+    'jibcrane':            'jib crane',
+    'gantrycrane':         'gantry crane',
+    'heatexchanger':       'heat exchanger',
+    'combustionchamber':   'combustion chamber',
+    'activatedcarbon':     'activated carbon',
+};
+
+function normalizeCompounds(query) {
+    if (!query) return query;
+    let q = query.toLowerCase();
+    for (const [compound, expansion] of Object.entries(COMPOUND_EXPANSIONS)) {
+        const re = new RegExp(`\\b${compound.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g');
+        q = q.replace(re, expansion);
+    }
+    return q;
+}
+
+module.exports = { PRODUCT_MAP, DOC_TYPES, COMPANY_LIST, EQUIPMENT_COMPANIONS,
+                   COMPOUND_EXPANSIONS, normalizeCompounds };

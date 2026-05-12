@@ -9,22 +9,22 @@ const cleanText = (text) => {
       .trim();
 };
   
-const chunkText = (text, metadataHeader = "") => {
+const chunkText = (text, metadataHeader = "", maxChunkSize = 2000) => {
     if (!text) return [];
-    
+
     // Normalize and clean up excessive spaces
     const normalizedText = cleanText(text);
     if (!normalizedText) return [];
-  
+
     const chunks = [];
-    
+
     // Split by sections (looking for logical break points like headers, tables, double newlines)
     // Here we split heavily on double newlines to emulate "paragraphs" or "sections"
     const paragraphs = normalizedText.split('\n\n');
-    
+
     let currentChunk = '';
     const MIN_CHUNK_LENGTH = 150; // Try not to make ultra tiny chunks unless it's a standalone
-    const MAX_CHUNK_LENGTH = 2000; // If a paragraph is huge, we will just take it anyway. But we group small ones up to ~2000.
+    const MAX_CHUNK_LENGTH = Math.max(maxChunkSize, 500); // settable via config, minimum 500 chars
 
     for (let i = 0; i < paragraphs.length; i++) {
         let p = paragraphs[i].trim();
@@ -56,7 +56,10 @@ const chunkText = (text, metadataHeader = "") => {
         // Standard grouping logic
         if (currentChunk.length + p.length > MAX_CHUNK_LENGTH && currentChunk.length >= MIN_CHUNK_LENGTH) {
             chunks.push(currentChunk.trim());
-            currentChunk = p + '\n\n';
+            // Carry last 200 chars as overlap so dimension strings at paragraph
+            // boundaries are not split across chunks.
+            const overlap = currentChunk.length > 200 ? currentChunk.slice(-200).trimStart() : '';
+            currentChunk = (overlap ? overlap + '\n\n' : '') + p + '\n\n';
         } else {
             currentChunk += p + '\n\n';
         }

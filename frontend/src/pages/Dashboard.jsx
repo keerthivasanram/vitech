@@ -1,161 +1,166 @@
 import React, { useState, useEffect } from 'react'
-import { Search, ArrowRight, FileText, Filter, Calendar, FolderSearch, Clock, Users, Briefcase, Download, Maximize2 } from 'lucide-react'
+import { ArrowRight, FileText, Clock, Users, Search, Upload, Activity, Layers, ArrowUpRight, FolderGit2 } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
-import { getApiUrl } from '../config/apiConfig'
+import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig'
 
-const QuickAction = ({ icon: Icon, label, desc, to }) => (
+const StatCard = ({ icon: Icon, label, value, color = 'primary' }) => {
+    const colors = {
+        primary: 'text-primary bg-primary/10 border-primary/20',
+        blue:    'text-blue-500  bg-blue-50   border-blue-200',
+        violet:  'text-violet-500 bg-violet-50 border-violet-200',
+        amber:   'text-amber-500 bg-amber-50  border-amber-200',
+    };
+    return (
+        <div className="premium-card p-5">
+            <div className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border ${colors[color]} mb-4`}>
+                <Icon className="w-4.5 h-4.5" strokeWidth={2} />
+            </div>
+            <p className="text-2xl font-semibold text-slate-900 mb-1">{value}</p>
+            <p className="text-sm text-slate-500">{label}</p>
+        </div>
+    );
+};
+
+const QuickLink = ({ icon: Icon, label, desc, to }) => (
     <Link
         to={to}
-        className="p-7 border bg-white border-slate-100 transition-all duration-500 group flex flex-col justify-between h-52 premium-card relative overflow-hidden hover:bg-primary hover:border-primary shadow-[0_10px_30px_-10px_rgba(0,0,0,0.04)] hover:shadow-[0_20px_40px_-15px_rgba(74,222,128,0.3)]"
+        className="group flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-xl hover:border-primary/30 hover:bg-white transition-all"
     >
-        <div className="absolute -right-8 -top-8 w-24 h-24 bg-white/10 rounded-full blur-2xl opacity-0 group-hover:opacity-100 group-hover:scale-150 transition-all duration-700" />
-        <div className="w-14 h-14 flex items-center justify-center bg-primary/5 border border-primary/10 text-primary rounded-2xl transition-all duration-500 group-hover:rotate-[10deg] group-hover:scale-110 group-hover:bg-white/20 group-hover:text-white group-hover:border-white/30">
-            <Icon className="w-7 h-7" />
-        </div>
-        <div className="relative z-10 transition-colors duration-500">
-            <h4 className="text-base font-black uppercase tracking-wider mb-1.5 text-slate-900 group-hover:text-white transition-colors duration-500">{label}</h4>
-            <p className="text-[11px] font-bold uppercase tracking-[0.1em] text-slate-400 group-hover:text-white/80 transition-colors duration-500">{desc}</p>
-        </div>
-    </Link>
-)
-
-const RecentDoc = ({ name, date, size, id }) => (
-    <div className="flex items-center justify-between p-6 bg-white border border-slate-100 hover:border-primary/40 transition-all duration-300 group shadow-[0_4px_20px_-10px_rgba(0,0,0,0.02)] hover:shadow-[0_15px_35px_-10px_rgba(0,0,0,0.06)] cursor-pointer rounded-2xl mb-3">
-        <div className="flex items-center gap-5">
-            <div className="w-12 h-12 bg-slate-50 flex items-center justify-center border border-slate-100 rounded-xl group-hover:bg-primary/10 group-hover:border-primary/20 group-hover:scale-110 transition-all duration-300">
-                <FileText className="w-6 h-6 text-slate-400 group-hover:text-primary transition-colors" />
+        <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
+                <Icon className="w-4 h-4" />
             </div>
             <div>
-                <h4 className="text-sm font-black text-slate-800 group-hover:text-primary transition-colors uppercase tracking-tight">{name}</h4>
-                <div className="flex items-center gap-2 mt-0.5">
-                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">{date}</p>
-                    <span className="w-1 h-1 bg-slate-200 rounded-full" />
-                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">{size}</p>
+                <p className="text-sm font-medium text-slate-700 group-hover:text-primary transition-colors">{label}</p>
+                <p className="text-xs text-slate-400">{desc}</p>
+            </div>
+        </div>
+        <ArrowUpRight className="w-4 h-4 text-slate-300 group-hover:text-primary transition-colors" />
+    </Link>
+);
+
+const DocRow = ({ name, date, size, id }) => {
+    const navigate = useNavigate();
+    return (
+        <button
+            onClick={() => navigate(`/preview/${id}`)}
+            className="w-full flex items-center justify-between px-4 py-3 rounded-lg hover:bg-slate-50 transition-colors group"
+        >
+            <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center shrink-0">
+                    <FileText className="w-4 h-4 text-slate-400" />
+                </div>
+                <div className="min-w-0 text-left">
+                    <p className="text-sm text-slate-700 group-hover:text-slate-900 transition-colors truncate">{name}</p>
+                    <p className="text-xs text-slate-400">{date} · {size}</p>
                 </div>
             </div>
-        </div>
-        <div className="flex items-center gap-6">
-            <div className="flex gap-2 opacity-0 group-hover:opacity-100 translate-x-4 group-hover:translate-x-0 transition-all duration-300">
-                <button className="p-2.5 text-slate-400 hover:text-primary hover:bg-primary/5 rounded-lg transition-all"><Maximize2 className="w-4 h-4" /></button>
-                <button className="p-2.5 text-slate-400 hover:text-primary hover:bg-primary/5 rounded-lg transition-all"><Download className="w-4 h-4" /></button>
-            </div>
-            <Link to={`/preview/${id}`} className="bg-slate-50 p-2.5 rounded-xl border border-slate-100 group-hover:bg-primary transition-all duration-300 group-hover:text-white group-hover:border-primary group-hover:shadow-lg group-hover:shadow-primary/30 text-slate-400">
-                <ArrowRight className="w-5 h-5" />
-            </Link>
-        </div>
+            <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-primary transition-colors shrink-0 ml-3" />
+        </button>
+    );
+};
+
+const StatSkeleton = () => (
+    <div className="premium-card p-5 animate-pulse">
+        <div className="w-9 h-9 rounded-lg bg-slate-200 mb-4" />
+        <div className="h-7 w-12 bg-slate-200 rounded mb-2" />
+        <div className="h-4 w-24 bg-slate-100 rounded" />
     </div>
-)
+);
 
 const Dashboard = () => {
-    const [searchFocused, setSearchFocused] = useState(false)
-    const [query, setQuery] = useState('')
-    const [recentDocs, setRecentDocs] = useState([])
+    const [recentDocs, setRecentDocs]   = useState([])
+    const [stats,      setStats]        = useState({ projects: 0, clients: 0 })
+    const [isLoading,  setIsLoading]    = useState(true)
     const navigate = useNavigate()
 
+    const authHeaders = {
+        ...NGROK_HEADERS,
+        'Authorization': `Bearer ${localStorage.getItem('auth_token')}`
+    };
+
     useEffect(() => {
-        const fetchRecent = async () => {
+        const fetchData = async () => {
             try {
-                const res = await fetch(getApiUrl('/api/documents'))
-                const data = await res.json()
-                setRecentDocs(data.slice(0, 4))
+                const [docsRes, clientsRes, projectsRes] = await Promise.all([
+                    fetch(getApiUrl('/api/documents'), { headers: authHeaders }),
+                    fetch(getApiUrl('/api/clients'),   { headers: authHeaders }),
+                    fetch(getApiUrl('/api/projects'),  { headers: authHeaders })
+                ]);
+                const docs     = await docsRes.json();
+                const clients  = await clientsRes.json().catch(() => []);
+                const projects = await projectsRes.json().catch(() => []);
+                setRecentDocs(Array.isArray(docs) ? docs.slice(0, 6) : []);
+                setStats({
+                    projects: Array.isArray(projects) ? projects.length : 0,
+                    clients:  Array.isArray(clients)  ? clients.length  : 0
+                });
             } catch (err) {
-                console.error('Dashboard fetch failed:', err)
+                console.error('Dashboard fetch failed:', err);
+            } finally {
+                setIsLoading(false);
             }
-        }
-        fetchRecent()
-    }, [])
+        };
+        fetchData();
+    }, []);
 
     return (
-        <div className="max-w-7xl mx-auto py-16 px-8 animate-page-in relative">
-            {/* Background Glow */}
-            <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[600px] hero-gradient pointer-events-none opacity-40 z-0" />
-
-            {/* Search Section */}
-            <div className="text-center mb-24 relative z-10">
-                <div className="inline-flex items-center gap-3 px-4 py-1.5 bg-white border border-slate-200 text-primary text-[10px] font-black tracking-[0.4em] uppercase mb-10 rounded-full shadow-sm hover:border-primary/30 hover:shadow-primary/10 transition-all duration-500 cursor-default">
-                    <span className="relative flex h-2 w-2">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span>
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-primary"></span>
-                    </span>
-                    Neural Intelligence Search
-                </div>
-                
-                <h1 className="text-7xl font-black tracking-tighter text-slate-900 mb-12 uppercase italic leading-[0.9] flex flex-col items-center">
-                    <span className="opacity-10 text-9xl absolute -top-12 blur-[1px] select-none">SEARCH</span>
-                    <span className="relative">Find Everything</span>
-                </h1>
-
-                <div className={
-                    `relative max-w-5xl mx-auto group transition-all duration-700 rounded-[2.5rem] p-1 ${searchFocused ? 'scale-[1.02]' : ''}`
-                }>
-                    <div className={`absolute inset-0 bg-primary/25 blur-[100px] transition-opacity duration-1000 ${searchFocused ? 'opacity-40' : 'opacity-0'}`} />
-                    
-                    <div className={`relative flex items-center glass-hero transition-all duration-700 rounded-[2rem] overflow-hidden ${searchFocused ? 'ring-2 ring-primary/30 ring-offset-4 ring-offset-transparent' : ''}`}>
-                        <Search className={`ml-10 w-8 h-8 transition-all duration-500 ${searchFocused ? 'text-primary scale-110 rotate-12' : 'text-slate-300 group-hover:text-slate-400'}`} />
-                        <input
-                            type="text"
-                            value={query}
-                            onChange={(e) => setQuery(e.target.value)}
-                            placeholder="SEARCH DOCUMENTS, ENTITIES, OR KNOWLEDGE..."
-                            className="flex-1 bg-transparent py-10 px-8 text-2xl text-slate-800 placeholder:text-slate-300 outline-none font-black tracking-tighter uppercase"
-                            onFocus={() => setSearchFocused(true)}
-                            onBlur={() => setSearchFocused(false)}
-                            onKeyDown={(e) => e.key === 'Enter' && navigate(`/search?q=${query}`)}
-                        />
-                        <button
-                            onClick={() => navigate(`/search?q=${query}`)}
-                            className="mr-4 bg-primary hover:bg-primary-hover text-white px-14 py-6 text-sm font-black tracking-[0.4em] transition-all duration-500 shadow-[0_15px_35px_-10px_rgba(74,222,128,0.5)] hover:shadow-primary/60 hover:-translate-y-1 hover:scale-105 active:scale-95 uppercase rounded-2xl"
-                        >
-                            EXECUTE
-                        </button>
-                    </div>
-                </div>
+        <div className="max-w-5xl mx-auto space-y-6 animate-page-in">
+            {/* Page header */}
+            <div>
+                <h1 className="text-xl font-semibold text-slate-900">Dashboard</h1>
+                <p className="text-sm text-slate-500 mt-0.5">Overview of your document intelligence platform</p>
             </div>
 
-            {/* Employee Quick Functions */}
-            <div className="mb-28 relative z-10">
-                <div className="flex items-center gap-6 mb-12 overflow-hidden">
-                    <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.6em] whitespace-nowrap">Enterprise Core Flow</h3>
-                    <div className="h-px bg-slate-200/50 flex-1" />
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-                    <QuickAction icon={Search} label="Neural Search" desc="DEEP DATA EXTRACTION" to="/search" />
-                    <QuickAction icon={Users} label="Client Matrix" desc="ENTITY DATA REPOSITORY" to="/clients" />
-                    <QuickAction icon={Briefcase} label="Project Hub" desc="INFRASTRUCTURE MAPPING" to="/projects" />
-                    <QuickAction icon={Clock} label="History Log" desc="WORKSPACE ARCHIVE" to="/recent" />
-                </div>
+            {/* Stats */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {isLoading ? (
+                    <>
+                        <StatSkeleton /><StatSkeleton /><StatSkeleton /><StatSkeleton />
+                    </>
+                ) : (
+                    <>
+                        <StatCard icon={FolderGit2} label="Total Projects" value={stats.projects} color="primary" />
+                        <StatCard icon={Users}    label="Clients"         value={stats.clients}   color="blue"    />
+                        <StatCard icon={Activity} label="AI Status"       value="Online"          color="violet"  />
+                        <StatCard icon={Layers}   label="System"          value="Active"          color="amber"   />
+                    </>
+                )}
             </div>
 
-            {/* Recent Activity */}
-            <div className="relative z-10">
-                <div className="flex items-center justify-between mb-10 pb-6 border-b border-slate-100">
-                    <div className="flex items-center gap-4">
-                        <div className="p-2.5 bg-primary/10 rounded-xl relative">
-                            <Clock className="w-6 h-6 text-primary" />
-                            <div className="absolute inset-0 bg-primary/20 blur-lg" />
-                        </div>
-                        <h3 className="text-2xl font-black text-slate-900 tracking-tighter uppercase italic">Recent Stream</h3>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                {/* Quick access */}
+                <div className="lg:col-span-1 space-y-4">
+                    <h2 className="text-sm font-medium text-slate-400 uppercase tracking-wider">Quick Access</h2>
+                    <div className="space-y-2">
+                        <QuickLink icon={Search} label="Search Documents" desc="Semantic & keyword search" to="/search" />
+                        <QuickLink icon={Upload} label="Upload Files"     desc="Ingest new documents"     to="/upload" />
+                        <QuickLink icon={Users}  label="Clients"          desc="Browse client repos"      to="/clients" />
+                        <QuickLink icon={Clock}  label="Recent Files"     desc="Latest activity stream"   to="/recent" />
                     </div>
-                    <Link to="/recent" className="flex items-center gap-2 group">
-                        <span className="text-[10px] font-black text-slate-400 group-hover:text-primary transition-colors tracking-[0.3em] uppercase">Enterprise Archive</span>
-                        <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-primary group-hover:translate-x-1 transition-all" />
-                    </Link>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2">
-                    {recentDocs.length > 0 ? recentDocs.map((doc, idx) => (
-                        <RecentDoc
-                            key={doc.id}
-                            id={doc.id}
-                            name={doc.name}
-                            date={doc.date}
-                            size={doc.size}
-                        />
-                    )) : (
-                        <div className="py-20 text-center bg-white border border-slate-100 rounded-3xl shadow-sm">
-                            <p className="text-[10px] font-black text-slate-300 uppercase tracking-[0.5em] italic">No active data streams detected</p>
-                        </div>
-                    )}
+                {/* Recent documents */}
+                <div className="lg:col-span-2">
+                    <div className="flex items-center justify-between mb-4">
+                        <h2 className="text-sm font-medium text-slate-400 uppercase tracking-wider">Recent Documents</h2>
+                        <Link to="/recent" className="flex items-center gap-1 text-xs text-primary hover:text-primary-hover transition-colors">
+                            View all <ArrowRight className="w-3 h-3" />
+                        </Link>
+                    </div>
+                    <div className="premium-card divide-y divide-slate-100">
+                        {recentDocs.length > 0 ? (
+                            recentDocs.map(doc => (
+                                <DocRow key={doc.id} id={doc.id} name={doc.name} date={doc.date} size={doc.size} />
+                            ))
+                        ) : (
+                            <div className="flex flex-col items-center justify-center py-16 text-center">
+                                <FileText className="w-8 h-8 text-slate-300 mb-3" />
+                                <p className="text-sm text-slate-500">No documents yet</p>
+                                <p className="text-xs text-slate-400 mt-1">Upload files to get started</p>
+                            </div>
+                        )}
+                    </div>
                 </div>
             </div>
         </div>

@@ -102,26 +102,32 @@ const extractText = async (buffer, originalName, mimetype = '') => {
 
 /**
  * Performs OCR on PDF pages by extracting embedded images and running Tesseract.
+ * Uses a single shared worker across all images (worker init is ~2s overhead each).
  */
 async function performOCR(buffer) {
+    let worker = null;
     try {
         const data = new Uint8Array(buffer);
-        const loadingTask = pdfjsLib.getDocument({ 
+        const loadingTask = pdfjsLib.getDocument({
             data,
             disableFontFace: true,
             nativeImageDecoderSupport: 'none'
         });
         const doc = await loadingTask.promise;
         let fullText = '';
+        let imageCount = 0;
+
+        // Initialize one worker upfront — reused across every page/image to avoid
+        // repeated multi-second init overhead.
+        worker = await createWorker('eng');
 
         // Process first 10 pages maximum to prevent timeouts
         const maxPages = Math.min(doc.numPages, 10);
-        
+
         for (let i = 1; i <= maxPages; i++) {
             const page = await doc.getPage(i);
             const ops = await page.getOperatorList();
-            
-            // Look for Image objects
+
             for (let j = 0; j < ops.fnArray.length; j++) {
                 if (ops.fnArray[j] === pdfjsLib.OPS.paintImageXObject || ops.fnArray[j] === pdfjsLib.OPS.paintInlineImageXObject) {
                     const imgKey = ops.argsArray[j][0];
@@ -129,31 +135,31 @@ async function performOCR(buffer) {
                         const img = await page.objs.get(imgKey);
                         if (!img || !img.data) continue;
 
-                        // Convert raw pixel data to PNG using Sharp
+                        // Convert raw pixel data to PNG via Sharp
                         const imageBuffer = await sharp(img.data, {
-                            raw: {
-                                width: img.width,
-                                height: img.height,
-                                channels: 3 // Assumed RGB for scanned docs
-                            }
+                            raw: { width: img.width, height: img.height, channels: 3 }
                         }).png().toBuffer();
 
-                        // Run OCR
-                        const worker = await createWorker('eng');
                         const { data: { text } } = await worker.recognize(imageBuffer);
-                        await worker.terminate();
-                        
-                        fullText += text + '\n';
+                        if (text && text.trim()) {
+                            fullText += text + '\n';
+                            imageCount++;
+                        }
                     } catch (imgErr) {
                         console.warn(`[OCR_IMAGE_ERR] Page ${i} img ${imgKey}:`, imgErr.message);
                     }
                 }
             }
         }
+        console.log(`[OCR_DONE] Processed ${imageCount} images across ${maxPages} pages → ${fullText.length} chars`);
         return fullText;
     } catch (err) {
         console.error('[OCR_FATAL_ERR]:', err.message);
         return '';
+    } finally {
+        if (worker) {
+            try { await worker.terminate(); } catch {}
+        }
     }
 }
 

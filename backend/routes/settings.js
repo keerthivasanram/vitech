@@ -1,6 +1,13 @@
 const express = require('express');
 const router = express.Router();
+const { z } = require('zod');
+const validate = require('../middleware/validate');
 const { getDb } = require('../db');
+const { invalidateConfig } = require('../utils/config');
+
+const settingsSchema = z.looseObject({
+    settings: z.record(z.string(), z.string()).optional()
+});
 
 /**
  * Sensible defaults seeded into the DB on first GET if keys are absent.
@@ -11,7 +18,7 @@ const DEFAULT_SETTINGS = {
     data_storage_path:              '',
     max_file_size:                  '100',
     auto_process_toggle:            'false',
-    allowed_file_types:             'PDF,DOCX,DOC,TXT,CSV,XLSX,XLS,PPTX,PPT,DWG,DXF,JPG,JPEG,PNG',
+    allowed_file_types:             'PDF,DOCX,DOC,TXT,CSV,XLSX,XLS,PPTX,PPT,DWG,DXF,SLDPRT,SLDASM,SLDDRW,PRT,ASM,IPT,IAM,CATPART,CATPRODUCT,3DS,SAT,FBX,DAE,JPG,JPEG,PNG',
     ai_model_type:                  'Local LLM',
     embedding_model:                'bge-large-en',
     ai_response_mode:               'Balanced',
@@ -62,8 +69,9 @@ router.get('/', async (req, res) => {
         // Stored values override defaults
         const settings = { ...DEFAULT_SETTINGS, ...storedMap };
 
-        const [docCount, chunkCount, failedCount] = await Promise.all([
+        const [docCount, assetCount, chunkCount, failedCount] = await Promise.all([
             db.collection('documents').countDocuments(),
+            db.collection('assets').countDocuments(),
             db.collection('chunks').countDocuments(),
             db.collection('processing_queue').countDocuments({ status: 'failed' })
         ]);
@@ -71,7 +79,7 @@ router.get('/', async (req, res) => {
         res.json({
             settings,
             monitoring: {
-                documents:       docCount,
+                documents:       docCount + assetCount, // Total files across all clusters
                 chunks:          chunkCount,
                 failedJobsCount: failedCount,
                 llmStatus:       'Active',
@@ -89,7 +97,7 @@ router.get('/', async (req, res) => {
  * Upserts one or many setting keys.
  * Accepts: { settings: { key: value } }  OR  flat { key: value }
  */
-router.post('/', async (req, res) => {
+router.post('/', validate(settingsSchema), async (req, res) => {
     try {
         const db = getDb();
         const incoming = req.body.settings || req.body;
@@ -103,6 +111,7 @@ router.post('/', async (req, res) => {
 
         if (ops.length > 0) {
             await db.collection('system_settings').bulkWrite(ops);
+            invalidateConfig();
         }
 
         res.json({ success: true });

@@ -1,5 +1,83 @@
 {
+  "name": "vitech-search-desktop",
+  "version": "1.1.0",
+  "description": "Vitech Industrial Document Search — Desktop Application",
+  "main": "electron/main.js",
+  "author": "Vitech",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "node electron-start.js",
+    "build:frontend": "cd frontend && npm run build",
+    "build:win": "npm run build:frontend && electron-builder build --win --x64",
+    "build:mac": "npm run build:frontend && electron-builder build --mac",
+    "build:linux": "npm run build:frontend && electron-builder build --linux",
+    "build:all": "npm run build:frontend && electron-builder build --win --mac --linux",
+    "pack": "electron-builder --dir"
+  },
   "dependencies": {
     "axios": "^1.14.0"
+  },
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.vitech.searchengine",
+    "productName": "Vitech Search",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "electron/**/*",
+      "frontend/dist/**/*",
+      "node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "backend",
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!.env",
+          "!node_modules/.cache/**",
+          "!**/__tests__/**",
+          "!**/test_*.js",
+          "!**/verify_*.js",
+          "!**/scratch/**",
+          "!uploads/**",
+          "!*.log"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] }
+      ],
+      "icon": "frontend/src/assets/logo.png",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Vitech Search"
+    },
+    "mac": {
+      "target": [
+        { "target": "dmg", "arch": ["x64", "arm64"] }
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "frontend/src/assets/logo.png",
+      "darkModeSupport": false
+    },
+    "linux": {
+      "target": [
+        { "target": "AppImage", "arch": ["x64"] }
+      ],
+      "category": "Office"
+    },
+    "publish": null
   }
 }

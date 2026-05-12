@@ -1,24 +1,26 @@
 const express = require('express');
 const router = express.Router();
 const axios = require('axios');
+const { z } = require('zod');
+const validate = require('../middleware/validate');
 const { getDb } = require('../db');
 const { parseQueryIntent } = require('../utils/queryParser');
 const { performAiSearch } = require('../services/aiSearchService');
+
+const chatSchema = z.object({ query: z.string().min(1, 'Query is required').max(1000) });
 
 const EMBEDDING_API_URL = process.env.EMBEDDING_API_URL || 'http://localhost:8000/embed';
 const SEARCH_API_URL = EMBEDDING_API_URL.replace('/embed', '/search');
 
 // @route   POST api/chat
 // @desc    Dedicated AI Chat endpoint for multi-turn RAG queries using Local Ollama (Llama-3)
-router.post('/', async (req, res) => {
+router.post('/', validate(chatSchema), async (req, res) => {
     const { query, history = [] } = req.body;
-
-    if (!query) {
-        return res.status(400).json({ error: 'Query is required' });
-    }
 
     const OLLAMA_URL = process.env.OLLAMA_URL || 'http://localhost:11434';
     const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'vitech-ai';
+    const { getConfig } = require('../utils/config');
+    const config = await getConfig();
 
     // Set SSE headers IMMEDIATELY so the frontend ReadableStream always works
     res.setHeader('Content-Type', 'text/event-stream');
@@ -251,7 +253,7 @@ router.post('/', async (req, res) => {
         const [vectorRes, mongoSearchResult] = await Promise.all([
             // 2a. Vector Search (Python Port 8000) — silently skipped when offline
             axios.get(`${SEARCH_API_URL}?q=${encodeURIComponent(searchString)}&limit=5`, {
-                headers: { 'Authorization': `Bearer ${process.env.PYTHON_API_KEY || 'vitech-dev-secret'}` },
+                headers: { 'Authorization': `Bearer ${process.env.PYTHON_API_KEY || ''}` },
                 timeout: 3000
             }).catch(() => {
                 // Vector engine offline is expected in local mode — suppress noisy logs
@@ -361,14 +363,24 @@ CONVERSATIONAL ANSWER:
                 throw new Error("OLLAMA_OFFLINE");
             }
             
+            const SYSTEM_PROMPT = `You are Vitech AI, an intelligent assistant for an industrial document management system.
+You help users find technical documents, CAD files, specifications and drawings.
+List documents by name, client, and date when referencing them. Cite sources when answering questions.
+Be concise and professional. If you don't know the answer from the context provided, say so clearly.`;
+
+            const recentHistory = Array.isArray(history) ? history.slice(-6) : [];
             const ollamaRes = await axios.post(`${OLLAMA_URL}/api/chat`, {
-                model: OLLAMA_MODEL, 
-                messages: [{ role: "user", content: userPrompt }],
+                model: OLLAMA_MODEL,
+                messages: [
+                    { role: 'system', content: SYSTEM_PROMPT },
+                    ...recentHistory.map(h => ({ role: h.role, content: h.content })),
+                    { role: 'user', content: userPrompt }
+                ],
                 stream: true,
                 options: {
-                    num_ctx: 1024,
-                    num_predict: 200,
-                    temperature: 0.1
+                    num_ctx: 2048,
+                    num_predict: parseInt(config.ai_max_tokens) || 200,
+                    temperature: parseFloat(config.ai_temperature) || 0.1
                 }
             }, { responseType: 'stream', timeout: 30000 });
 

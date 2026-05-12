@@ -7,6 +7,7 @@ from services.embedder import create_embedding, create_embeddings_bulk, warm_mod
 from services.store_vectors import store_chunks
 from services.retriever import retrieve_chunks
 from services.llm_service import route_query, ask_llm
+from services.table_extractor import extract_tables_from_pdf
 from config.qdrant_client import ensure_collection, client, COLLECTION_NAME
 
 @asynccontextmanager
@@ -121,4 +122,39 @@ def embed_bulk(data: dict = Body(...)):
             "count": len(embeddings)
         }
 
-    return {"error": f"Failed to create some or all embeddings ({len(embeddings) if embeddings else 0}/{len(texts)})"}, 500
+@app.post("/extract-tables", dependencies=[Depends(verify_token)])
+def extract_tables(data: dict = Body(...)):
+    """
+    Expects: {"file_path": "/absolute/path/to/file.pdf"}
+    Returns: {"success": bool, "rows": [{label, value}, ...], "error": null|str}
+    Only PDFs are processed; all other file types return success=True with rows=[].
+    """
+    file_path = data.get("file_path")
+    if not file_path:
+        return {"success": False, "rows": [], "error": "Missing file_path"}
+    if not file_path.lower().endswith(".pdf"):
+        return {"success": True, "rows": [], "error": None}
+
+    result = extract_tables_from_pdf(file_path)
+    return {
+        "success": result["error"] is None,
+        "rows": result["rows"],
+        "error": result["error"]
+    }
+
+@app.post("/reset", dependencies=[Depends(verify_token)])
+def reset():
+    """
+    Nuclear reset: Re-creates the Qdrant collection.
+    """
+    try:
+        from qdrant_client.http.models import Distance, VectorParams
+        client.delete_collection(collection_name=COLLECTION_NAME)
+        client.create_collection(
+            collection_name=COLLECTION_NAME,
+            vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE)
+        )
+        return {"success": True, "message": "Qdrant collection purged and re-created"}
+    except Exception as e:
+        print(f"[RESET_ERROR] Qdrant wipe failed: {e}")
+        return {"success": False, "error": str(e)}, 500

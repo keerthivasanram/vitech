@@ -1,19 +1,18 @@
 import React, { useState, useEffect } from 'react'
 import {
-    Settings as SettingsIcon, Shield, Cpu, Search,
-    HardDrive, Save, RefreshCcw, Activity, Trash2, ArrowLeft,
+    Shield, Cpu, Search,
+    HardDrive, Save, RefreshCcw, Activity, Trash2,
     CheckCircle2, AlertCircle, Server, Zap, Layers, Binary,
     Info, AlertTriangle, Eye, EyeOff, ShieldAlert,
-    Key, FileText, BarChart3, Sliders, Database, FolderOpen
+    Key, FileText, Sliders, Database, FolderOpen
 } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
-import { getApiUrl } from '../config/apiConfig'
+import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig'
 
 // ─── Reusable primitives ───────────────────────────────────────────────────────
 
 const Tip = ({ text }) => (
     <div className="group relative inline-flex ml-1.5 cursor-help">
-        <Info className="w-3 h-3 text-slate-300 group-hover:text-primary transition-colors" />
+        <Info className="w-3 h-3 text-slate-400 group-hover:text-primary transition-colors" />
         <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-2 bg-slate-900 text-white text-[9px] font-semibold rounded-lg opacity-0 group-hover:opacity-100 transition-all pointer-events-none whitespace-nowrap z-50 shadow-xl">
             {text}
             <span className="absolute top-full left-1/2 -translate-x-1/2 -mt-px border-4 border-transparent border-t-slate-900" />
@@ -31,17 +30,17 @@ const FieldLabel = ({ children, tip }) => (
 const Input = ({ className = '', ...props }) => (
     <input
         {...props}
-        className={`w-full bg-slate-50 border border-slate-200 px-4 py-3 text-sm text-slate-900 rounded-xl
-            focus:border-primary/60 focus:ring-2 focus:ring-primary/10 outline-none font-medium transition-all
-            placeholder:text-slate-300 ${className}`}
+        className={`w-full bg-white border border-slate-200 px-4 py-2.5 text-sm text-slate-900 rounded-lg
+            hover:border-slate-300 focus:border-primary/40 focus:ring-2 focus:ring-primary/20 outline-none font-medium transition-all
+            placeholder:text-slate-400 ${className}`}
     />
 )
 
 const Select = ({ children, className = '', ...props }) => (
     <select
         {...props}
-        className={`w-full bg-slate-50 border border-slate-200 px-4 py-3 text-sm text-slate-900 rounded-xl
-            focus:border-primary/60 focus:ring-2 focus:ring-primary/10 outline-none font-medium transition-all cursor-pointer ${className}`}
+        className={`w-full bg-white border border-slate-200 px-4 py-2.5 text-sm text-slate-900 rounded-lg
+            focus:border-primary/40 focus:ring-2 focus:ring-primary/20 outline-none font-medium transition-all cursor-pointer ${className}`}
     >
         {children}
     </select>
@@ -53,23 +52,39 @@ const Toggle = ({ checked, onChange }) => (
         <div className="w-11 h-6 bg-slate-200 rounded-full peer
             peer-checked:bg-primary
             after:content-[''] after:absolute after:top-[2px] after:start-[2px]
-            after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all
+            after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all after:shadow-sm
             peer-checked:after:translate-x-5" />
     </label>
 )
 
 const SectionCard = ({ children, className = '' }) => (
-    <div className={`bg-white border border-slate-100 rounded-2xl p-6 shadow-sm ${className}`}>
+    <div className={`premium-card p-5 md:p-6 ${className}`}>
         {children}
     </div>
 )
 
 const SectionTitle = ({ title, desc }) => (
-    <div className="mb-5">
-        <h4 className="text-xs font-black uppercase tracking-widest text-slate-800">{title}</h4>
-        {desc && <p className="text-[10px] text-slate-400 font-medium mt-0.5 uppercase tracking-wide">{desc}</p>}
+    <div className="mb-5 border-b border-slate-100 pb-4">
+        <h4 className="text-xs font-semibold uppercase tracking-widest text-slate-700">{title}</h4>
+        {desc && <p className="text-[11px] text-slate-500 mt-1">{desc}</p>}
     </div>
 )
+
+const StatChip = ({ label, value, tone = 'slate' }) => {
+    const toneClasses = {
+        slate: 'bg-slate-100 text-slate-600 border-slate-200',
+        green: 'bg-green-50 text-green-700 border-green-200',
+        amber: 'bg-amber-50 text-amber-700 border-amber-200',
+        red:   'bg-red-50   text-red-700   border-red-200',
+    }
+
+    return (
+        <div className={`rounded-xl border px-4 py-3 ${toneClasses[tone] || toneClasses.slate}`}>
+            <p className="text-[10px] font-medium uppercase tracking-widest opacity-70">{label}</p>
+            <p className="mt-2 text-xl font-semibold">{value}</p>
+        </div>
+    )
+}
 
 // ─── Sidebar nav config ────────────────────────────────────────────────────────
 
@@ -85,7 +100,6 @@ const TABS = [
 // ─── Main component ────────────────────────────────────────────────────────────
 
 const SettingsPage = () => {
-    const navigate = useNavigate()
     const [activeTab, setActiveTab]           = useState('general')
     const [settings, setSettings]             = useState({})
     const [initialSettings, setInitialSettings] = useState({})
@@ -100,7 +114,12 @@ const SettingsPage = () => {
     const [confirmInput, setConfirmInput]     = useState('')
     const [executing, setExecuting]           = useState(false)
 
-    // Fetch on mount + refresh monitoring every 15 s
+    const authHeaders = {
+        ...NGROK_HEADERS,
+        'Authorization': `Bearer ${localStorage.getItem('auth_token')}`,
+        'Content-Type': 'application/json'
+    };
+
     useEffect(() => {
         fetchSettings()
         const t = setInterval(fetchSettings, 15000)
@@ -114,11 +133,15 @@ const SettingsPage = () => {
 
     const fetchSettings = async () => {
         try {
-            const res  = await fetch(getApiUrl('/api/settings'))
+            const res  = await fetch(getApiUrl('/api/settings'), { headers: authHeaders })
             const data = await res.json()
-            setSettings(data.settings)
-            setInitialSettings(data.settings)
-            setMonitoring(data.monitoring)
+            if (data.settings) {
+                setSettings(data.settings)
+                setInitialSettings(data.settings)
+            }
+            if (data.monitoring) {
+                setMonitoring(data.monitoring)
+            }
         } catch (e) {
             console.error('Settings fetch error:', e)
         } finally {
@@ -134,7 +157,7 @@ const SettingsPage = () => {
         try {
             const res = await fetch(getApiUrl('/api/settings'), {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: authHeaders,
                 body: JSON.stringify({ settings })
             })
             if (res.ok) {
@@ -146,7 +169,7 @@ const SettingsPage = () => {
                 flash('error', e.error || 'Save failed.')
             }
         } catch {
-            flash('error', 'Network error — save failed.')
+            flash('error', 'Network error - save failed.')
         } finally {
             setSaving(false)
         }
@@ -170,12 +193,12 @@ const SettingsPage = () => {
         try {
             const res = await fetch(getApiUrl(map[dangerAction]), {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: authHeaders,
                 body: JSON.stringify({ password: 'adminpass', confirm: true })
             })
             if (res.ok) {
                 setIsDangerOpen(false)
-                flash('success', 'Operation completed. Reloading…')
+                flash('success', 'Operation completed. Reloading...')
                 setTimeout(() => window.location.reload(), 2500)
             } else {
                 const e = await res.json()
@@ -197,9 +220,8 @@ const SettingsPage = () => {
         setShowApiKey(true)
     }
 
-    // Allowed file type toggle helper
     const activeTypes = new Set(
-        (settings.allowed_file_types || 'PDF,DOCX,DOC,TXT,CSV,XLSX,XLS,PPTX,PPT,DWG,DXF,JPG,JPEG,PNG')
+        ((settings && settings.allowed_file_types) || 'PDF,DOCX,DOC,TXT,CSV,XLSX,XLS,PPTX,PPT,DWG,DXF,SLDPRT,SLDASM,SLDDRW,PRT,ASM,IPT,IAM,CATPART,CATPRODUCT,3DS,SAT,FBX,DAE,JPG,JPEG,PNG')
             .split(',').map(t => t.trim().toUpperCase()).filter(Boolean)
     )
     const toggleType = (type) => {
@@ -208,153 +230,135 @@ const SettingsPage = () => {
         set('allowed_file_types', [...cur].join(','))
     }
 
+    const healthTone = monitoring.failedJobsCount > 0 ? 'amber' : 'green'
+
     if (loading) return (
-        <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="flex items-center justify-center h-64">
             <div className="flex flex-col items-center gap-3">
-                <RefreshCcw className="w-8 h-8 text-primary animate-spin" />
-                <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Loading settings…</p>
+                <RefreshCcw className="w-6 h-6 text-primary animate-spin" />
+                <p className="text-sm text-slate-500">Loading settings…</p>
             </div>
         </div>
     )
 
     return (
-        <div className="min-h-screen bg-slate-50">
-            {/* ── Top bar ── */}
-            <div className="bg-white border-b border-slate-100 sticky top-0 z-30 px-8 py-4">
-                <div className="max-w-7xl mx-auto flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                        <button
-                            onClick={() => navigate('/admin')}
-                            className="p-2 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition-all"
-                        >
-                            <ArrowLeft className="w-4 h-4" />
-                        </button>
-                        <div className="h-5 w-px bg-slate-200" />
-                        <div className="flex items-center gap-2.5">
-                            <SettingsIcon className="w-4 h-4 text-primary" />
-                            <span className="text-sm font-black uppercase tracking-widest text-slate-900">System Settings</span>
+        <div className="space-y-6">
+            {/* Page header */}
+            <div className="flex items-center justify-between">
+                <div>
+                    <h1 className="text-xl font-semibold text-slate-900">Settings</h1>
+                    <p className="text-sm text-slate-500 mt-0.5">Configure the platform</p>
+                </div>
+                <div className="flex items-center gap-3">
+                    {hasUnsaved && (
+                        <span className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700">
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                            Unsaved changes
+                        </span>
+                    )}
+                    {message && (
+                        <div className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs ${
+                            message.type === 'success'
+                                ? 'bg-green-50 border-green-200 text-green-700'
+                                : 'bg-red-50 border-red-200 text-red-600'
+                        }`}>
+                            {message.type === 'success'
+                                ? <CheckCircle2 className="w-3.5 h-3.5" />
+                                : <AlertCircle  className="w-3.5 h-3.5" />}
+                            {message.text}
                         </div>
-                        {hasUnsaved && (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 border border-amber-200 rounded-full text-[9px] font-black text-amber-600 uppercase tracking-widest">
-                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                                Unsaved
-                            </span>
-                        )}
-                    </div>
-                    <div className="flex items-center gap-3">
-                        {message && (
-                            <div className={`flex items-center gap-2 px-4 py-2 rounded-xl border text-[10px] font-black uppercase tracking-wider ${
-                                message.type === 'success'
-                                    ? 'bg-primary/5 border-primary/20 text-primary'
-                                    : 'bg-red-50 border-red-200 text-red-600'
-                            }`}>
-                                {message.type === 'success'
-                                    ? <CheckCircle2 className="w-3.5 h-3.5" />
-                                    : <AlertCircle  className="w-3.5 h-3.5" />}
-                                {message.text}
-                            </div>
-                        )}
-                        <button
-                            onClick={saveSettings}
-                            disabled={saving}
-                            className="flex items-center gap-2 px-6 py-2.5 bg-primary text-white text-[10px] font-black uppercase tracking-widest rounded-xl
-                                hover:bg-primary/90 active:scale-95 transition-all disabled:opacity-50 shadow-sm shadow-primary/20"
-                        >
-                            {saving ? <RefreshCcw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                            Save Changes
-                        </button>
-                    </div>
+                    )}
+                    <button
+                        onClick={saveSettings}
+                        disabled={saving}
+                        className="flex items-center gap-2 px-4 py-2 bg-primary hover:bg-primary-hover hover:shadow-lg hover:shadow-primary/25 active:scale-95 disabled:opacity-50 disabled:active:scale-100 text-white text-sm font-medium rounded-lg transition-all duration-150"
+                    >
+                        {saving ? <RefreshCcw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                        Save Changes
+                    </button>
                 </div>
             </div>
 
-            {/* ── Body ── */}
-            <div className="max-w-7xl mx-auto px-8 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
+            {/* Stats strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <StatChip label="LLM Engine"  value={monitoring.llmStatus || 'Unknown'} tone={monitoring.llmStatus === 'Active' ? 'green' : 'red'} />
+                <StatChip label="Failed Jobs" value={monitoring.failedJobsCount ?? 0}   tone={healthTone} />
+                <StatChip label="Documents"   value={monitoring.documents ?? '-'} />
+                <StatChip label="Chunks"      value={monitoring.chunks ?? '-'} />
+            </div>
 
-                {/* ── Sidebar ── */}
-                <div className="lg:col-span-3 space-y-4">
-                    {/* Tab nav */}
-                    <div className="bg-white border border-slate-100 rounded-2xl overflow-hidden shadow-sm">
-                        <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50">
-                            <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Configuration</p>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+                {/* ── Sidebar nav ── */}
+                <div className="lg:col-span-3 self-start lg:sticky lg:top-6">
+                    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+                        <div className="px-4 py-3 border-b border-slate-100">
+                            <p className="text-[10px] font-medium uppercase tracking-widest text-slate-400">Configuration</p>
                         </div>
                         {TABS.map(tab => (
                             <button
                                 key={tab.id}
                                 onClick={() => setActiveTab(tab.id)}
-                                className={`w-full flex items-center gap-3.5 px-5 py-4 transition-all relative group border-b border-slate-50 last:border-0 ${
-                                    activeTab === tab.id ? 'bg-primary/5' : 'hover:bg-slate-50'
+                                className={`group w-full flex items-center gap-3 px-4 py-3 transition-all duration-150 relative border-b border-slate-100 last:border-0 ${
+                                    activeTab === tab.id
+                                        ? 'bg-primary/10 text-primary'
+                                        : 'text-slate-600 hover:text-slate-900 hover:bg-primary/5'
                                 }`}
                             >
                                 {activeTab === tab.id && (
-                                    <span className="absolute left-0 top-0 w-0.5 h-full bg-primary rounded-r" />
+                                    <span className="absolute left-0 top-2 bottom-2 w-0.5 bg-primary rounded-r-full" />
                                 )}
-                                <div className={`p-1.5 rounded-lg transition-all ${
-                                    activeTab === tab.id ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-400 group-hover:text-slate-600'
-                                }`}>
-                                    <tab.icon className="w-3.5 h-3.5" />
-                                </div>
+                                <tab.icon className={`w-4 h-4 shrink-0 transition-colors ${
+                                    activeTab === tab.id ? 'text-primary' : 'text-slate-400 group-hover:text-primary/70'
+                                }`} />
                                 <div className="text-left">
-                                    <p className={`text-[10px] font-black uppercase tracking-widest leading-none ${
-                                        activeTab === tab.id ? 'text-primary' : 'text-slate-600'
-                                    }`}>{tab.label}</p>
-                                    <p className="text-[9px] text-slate-400 font-medium mt-0.5">{tab.sub}</p>
+                                    <p className="text-xs font-medium leading-none">{tab.label}</p>
+                                    <p className="text-[10px] text-slate-400 mt-0.5">{tab.sub}</p>
                                 </div>
                             </button>
                         ))}
                     </div>
 
                     {/* Monitoring widget */}
-                    <div className="bg-white border border-slate-100 rounded-2xl shadow-sm overflow-hidden">
-                        <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
-                            <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">System Status</p>
+                    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden mt-4 shadow-sm">
+                        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                            <p className="text-[10px] font-medium uppercase tracking-widest text-slate-400">System Status</p>
                             <Activity className={`w-3.5 h-3.5 ${monitoring.llmStatus === 'Active' ? 'text-primary animate-pulse' : 'text-slate-300'}`} />
                         </div>
-                        <div className="p-5 space-y-3.5">
-                            {/* LLM */}
+                        <div className="p-4 space-y-3">
                             <div className="flex items-center justify-between">
-                                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">LLM Engine</span>
-                                <span className={`flex items-center gap-1.5 text-[10px] font-black uppercase ${monitoring.llmStatus === 'Active' ? 'text-primary' : 'text-red-500'}`}>
-                                    <span className={`w-1.5 h-1.5 rounded-full ${monitoring.llmStatus === 'Active' ? 'bg-primary animate-pulse' : 'bg-red-400'}`} />
+                                <span className="text-xs text-slate-500">LLM Engine</span>
+                                <span className={`flex items-center gap-1.5 text-xs font-medium ${monitoring.llmStatus === 'Active' ? 'text-green-600' : 'text-red-500'}`}>
+                                    <span className={`w-1.5 h-1.5 rounded-full ${monitoring.llmStatus === 'Active' ? 'bg-green-500 animate-pulse' : 'bg-red-400'}`} />
                                     {monitoring.llmStatus || 'Active'}
                                 </span>
                             </div>
-                            {/* Vector DB */}
                             <div className="flex items-center justify-between">
-                                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">Vector DB</span>
-                                <span className="flex items-center gap-1.5 text-[10px] font-black text-primary uppercase">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                                    Synced
+                                <span className="text-xs text-slate-500">Vector DB</span>
+                                <span className="flex items-center gap-1.5 text-xs text-green-600 font-medium">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-green-500" />Synced
                                 </span>
                             </div>
-                            {/* Failed jobs */}
                             <div className="flex items-center justify-between">
-                                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">Failed Jobs</span>
-                                <span className={`text-[10px] font-black uppercase ${(monitoring.failedJobsCount || 0) > 0 ? 'text-red-500' : 'text-slate-400'}`}>
+                                <span className="text-xs text-slate-500">Failed Jobs</span>
+                                <span className={`text-xs font-medium ${(monitoring.failedJobsCount || 0) > 0 ? 'text-red-500' : 'text-slate-400'}`}>
                                     {monitoring.failedJobsCount ?? 0}
                                 </span>
                             </div>
-
-                            <div className="border-t border-slate-100 pt-3.5 space-y-2.5">
-                                {/* Documents */}
+                            <div className="border-t border-slate-100 pt-3 space-y-2">
                                 <div className="flex items-center justify-between">
-                                    <span className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
-                                        <FileText className="w-3 h-3" /> Documents
-                                    </span>
-                                    <span className="text-[10px] font-black text-slate-800">{monitoring.documents ?? '—'}</span>
+                                    <span className="flex items-center gap-1.5 text-xs text-slate-500"><FileText className="w-3 h-3" /> Documents</span>
+                                    <span className="text-xs text-slate-700">{monitoring.documents ?? '-'}</span>
                                 </div>
-                                {/* Chunks */}
                                 <div className="flex items-center justify-between">
-                                    <span className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
-                                        <Database className="w-3 h-3" /> Chunks
-                                    </span>
-                                    <span className="text-[10px] font-black text-slate-800">{monitoring.chunks ?? '—'}</span>
+                                    <span className="flex items-center gap-1.5 text-xs text-slate-500"><Database className="w-3 h-3" /> Chunks</span>
+                                    <span className="text-xs text-slate-700">{monitoring.chunks ?? '-'}</span>
                                 </div>
                             </div>
-
                             {monitoring.lastScanned && (
-                                <div className="border-t border-slate-100 pt-3 flex items-center justify-between text-[9px] text-slate-400 font-medium">
-                                    <span className="flex items-center gap-1"><RefreshCcw className="w-2.5 h-2.5" /> Last sync</span>
-                                    <span>{new Date(monitoring.lastScanned).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                                <div className="border-t border-slate-100 pt-3 flex items-center justify-between">
+                                    <span className="flex items-center gap-1 text-[10px] text-slate-400"><RefreshCcw className="w-2.5 h-2.5" /> Last sync</span>
+                                    <span className="text-[10px] text-slate-400">{new Date(monitoring.lastScanned).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                                 </div>
                             )}
                         </div>
@@ -362,17 +366,16 @@ const SettingsPage = () => {
                 </div>
 
                 {/* ── Content panels ── */}
-                <div className="lg:col-span-9 space-y-5">
+                <div className="lg:col-span-9 space-y-6">
 
                     {/* ── GENERAL ── */}
                     {activeTab === 'general' && (
                         <div className="space-y-5 animate-fade-in">
                             <div className="mb-2">
-                                <h2 className="text-xl font-black uppercase tracking-tighter text-slate-900">General Settings</h2>
-                                <p className="text-[10px] text-slate-400 font-medium uppercase tracking-widest mt-0.5">Workspace identity, storage paths, and upload constraints</p>
+                                <h2 className="text-base font-semibold text-slate-900">General Settings</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">Workspace identity, storage paths, and upload constraints</p>
                             </div>
 
-                            {/* Workspace identity */}
                             <SectionCard>
                                 <SectionTitle title="Workspace Identity" desc="Branding and instance configuration" />
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -390,7 +393,6 @@ const SettingsPage = () => {
                                 </div>
                             </SectionCard>
 
-                            {/* Upload constraints */}
                             <SectionCard>
                                 <SectionTitle title="Upload Constraints" desc="Size limits and automation behaviour" />
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-end">
@@ -406,12 +408,12 @@ const SettingsPage = () => {
                                             <span className="absolute right-4 top-1/2 -translate-y-1/2 text-[9px] font-black text-slate-400 uppercase pointer-events-none">MB</span>
                                         </div>
                                     </div>
-                                    <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-xl">
+                                    <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-lg">
                                         <div>
-                                            <p className="text-[10px] font-black uppercase tracking-widest text-slate-800 flex items-center gap-1.5">
+                                            <p className="text-xs font-medium text-slate-700 flex items-center gap-1.5">
                                                 <Zap className="w-3.5 h-3.5 text-primary" /> Auto Processing
                                             </p>
-                                            <p className="text-[9px] text-slate-400 font-medium mt-0.5">Start ingestion automatically after upload</p>
+                                            <p className="text-[11px] text-slate-500 mt-0.5">Start ingestion automatically after upload</p>
                                         </div>
                                         <Toggle
                                             checked={settings.auto_process_toggle === 'true'}
@@ -421,18 +423,17 @@ const SettingsPage = () => {
                                 </div>
                             </SectionCard>
 
-                            {/* Allowed file types */}
                             <SectionCard>
                                 <SectionTitle title="Accepted File Types" desc="Click a badge to enable or disable that extension" />
                                 <div className="space-y-4">
                                     {[
                                         { group: 'Text Documents', color: 'blue',  types: ['PDF','DOCX','DOC','TXT','CSV','XLSX','XLS','PPTX','PPT'] },
-                                        { group: 'CAD Files',      color: 'amber', types: ['DWG','DXF'] },
+                                        { group: 'CAD Files',      color: 'amber', types: ['DWG','DXF','SLDPRT','SLDASM','PRT','IPT','CATPART','STEP','STP','IGES','STL','OBJ'] },
                                         { group: 'Images',         color: 'violet',types: ['JPG','JPEG','PNG'] }
                                     ].map(({ group, color, types }) => (
                                         <div key={group} className="flex items-start gap-4">
                                             <span className={`shrink-0 mt-1.5 text-[8px] font-black uppercase tracking-widest w-24 text-right
-                                                ${color === 'blue' ? 'text-blue-400' : color === 'amber' ? 'text-amber-500' : 'text-violet-400'}`}>
+                                                ${color === 'blue' ? 'text-blue-500' : color === 'amber' ? 'text-amber-600' : 'text-violet-500'}`}>
                                                 {group}
                                             </span>
                                             <div className="flex flex-wrap gap-2">
@@ -442,10 +443,10 @@ const SettingsPage = () => {
                                                         <button
                                                             key={type} type="button"
                                                             onClick={() => toggleType(type)}
-                                                            className={`px-3 py-1.5 rounded-lg border text-[10px] font-black transition-all flex items-center gap-1.5 ${
+                                                            className={`px-3 py-1.5 rounded-lg border text-[10px] font-black transition-all duration-150 flex items-center gap-1.5 hover:scale-105 active:scale-95 ${
                                                                 on
-                                                                    ? 'bg-primary/10 border-primary/25 text-primary'
-                                                                    : 'bg-white border-slate-200 text-slate-400 hover:border-slate-300 hover:text-slate-600'
+                                                                    ? 'bg-primary/10 border-primary/25 text-primary hover:bg-primary/15 hover:border-primary/40 shadow-sm shadow-primary/10'
+                                                                    : 'bg-white border-slate-200 text-slate-400 hover:border-primary/30 hover:text-primary/70 hover:bg-primary/5'
                                                             }`}
                                                         >
                                                             {on && <CheckCircle2 className="w-3 h-3" />}
@@ -465,25 +466,24 @@ const SettingsPage = () => {
                     {activeTab === 'ai' && (
                         <div className="space-y-5 animate-fade-in">
                             <div className="mb-2">
-                                <h2 className="text-xl font-black uppercase tracking-tighter text-slate-900">AI Model Settings</h2>
-                                <p className="text-[10px] text-slate-400 font-medium uppercase tracking-widest mt-0.5">Inference engine, embedding model, and generation parameters</p>
+                                <h2 className="text-base font-semibold text-slate-900">AI Model Settings</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">Inference engine, embedding model, and generation parameters</p>
                             </div>
 
-                            {/* Model configuration */}
                             <SectionCard>
                                 <SectionTitle title="Model Configuration" desc="Inference engine and vector embedding backend" />
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                                     <div>
                                         <FieldLabel tip="Local LLM runs on your hardware. API model uses an external provider.">Model Type</FieldLabel>
                                         <Select value={settings.ai_model_type || 'Local LLM'} onChange={e => set('ai_model_type', e.target.value)}>
-                                            <option value="Local LLM">Local LLM (Ollama — Private)</option>
+                                            <option value="Local LLM">Local LLM (Ollama - Private)</option>
                                             <option value="API Model">API Model (OpenAI / Claude)</option>
                                         </Select>
                                     </div>
                                     <div>
                                         <FieldLabel tip="The embedding model used to vectorise and index documents.">Embedding Model</FieldLabel>
                                         <Select value={settings.embedding_model || 'bge-large-en'} onChange={e => set('embedding_model', e.target.value)}>
-                                            <option value="bge-large-en">BGE Large EN (768D — Default)</option>
+                                            <option value="bge-large-en">BGE Large EN (768D - Default)</option>
                                             <option value="text-embedding-3-small">OpenAI 3-Small (1536D)</option>
                                             <option value="text-embedding-3-large">OpenAI 3-Large (3072D)</option>
                                         </Select>
@@ -501,37 +501,35 @@ const SettingsPage = () => {
                                 </div>
                             </SectionCard>
 
-                            {/* Response mode */}
                             <SectionCard>
                                 <SectionTitle title="Response Behaviour" desc="Tone and factual adherence of generated answers" />
                                 <div className="grid grid-cols-3 gap-4">
                                     {[
-                                        { mode: 'Precise',  desc: 'Strict facts, low creativity',  temp: '0.1–0.3' },
-                                        { mode: 'Balanced', desc: 'Good mix of accuracy and flow',  temp: '0.5–0.7' },
-                                        { mode: 'Creative', desc: 'More diverse, expressive output', temp: '0.8–1.0' },
+                                        { mode: 'Precise',  desc: 'Strict facts, low creativity',  temp: '0.1-0.3' },
+                                        { mode: 'Balanced', desc: 'Good mix of accuracy and flow',  temp: '0.5-0.7' },
+                                        { mode: 'Creative', desc: 'More diverse, expressive output', temp: '0.8-1.0' },
                                     ].map(({ mode, desc, temp }) => {
                                         const active = settings.ai_response_mode === mode
                                         return (
                                             <button
                                                 key={mode} type="button"
                                                 onClick={() => set('ai_response_mode', mode)}
-                                                className={`p-4 rounded-xl border-2 transition-all text-left ${
+                                                className={`p-4 rounded-xl border-2 transition-all duration-150 text-left group ${
                                                     active
-                                                        ? 'border-primary bg-primary/5'
-                                                        : 'border-slate-100 bg-white hover:border-slate-200'
+                                                        ? 'border-primary/40 bg-primary/5 shadow-md shadow-primary/10'
+                                                        : 'border-slate-200 bg-white hover:border-primary/20 hover:bg-primary/5 hover:shadow-md hover:shadow-primary/5'
                                                 }`}
                                             >
-                                                <div className={`w-2 h-2 rounded-full mb-3 ${active ? 'bg-primary' : 'bg-slate-200'}`} />
-                                                <p className={`text-[10px] font-black uppercase tracking-widest ${active ? 'text-primary' : 'text-slate-500'}`}>{mode}</p>
-                                                <p className="text-[9px] text-slate-400 font-medium mt-1 leading-relaxed">{desc}</p>
-                                                <p className={`text-[9px] font-black mt-2 ${active ? 'text-primary/60' : 'text-slate-300'}`}>Temp {temp}</p>
+                                                <div className={`w-2 h-2 rounded-full mb-3 ${active ? 'bg-primary' : 'bg-slate-300'}`} />
+                                                <p className={`text-xs font-medium ${active ? 'text-primary' : 'text-slate-500'}`}>{mode}</p>
+                                                <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">{desc}</p>
+                                                <p className={`text-[11px] mt-2 ${active ? 'text-primary/60' : 'text-slate-400'}`}>Temp {temp}</p>
                                             </button>
                                         )
                                     })}
                                 </div>
                             </SectionCard>
 
-                            {/* Generation parameters */}
                             <SectionCard>
                                 <SectionTitle title="Generation Parameters" desc="Token budget and randomness controls" />
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
@@ -544,7 +542,7 @@ const SettingsPage = () => {
                                             type="range" min="0" max="1" step="0.1"
                                             value={settings.ai_temperature || 0.7}
                                             onChange={e => set('ai_temperature', e.target.value)}
-                                            className="w-full h-1.5 bg-slate-100 rounded-full appearance-none cursor-pointer accent-primary"
+                                            className="w-full h-1.5 bg-slate-200 rounded-full appearance-none cursor-pointer accent-primary"
                                         />
                                         <div className="flex justify-between text-[8px] font-bold text-slate-400 uppercase">
                                             <span>Precise</span><span>Balanced</span><span>Creative</span>
@@ -559,7 +557,7 @@ const SettingsPage = () => {
                                             type="range" min="128" max="8192" step="128"
                                             value={settings.ai_max_tokens || 2048}
                                             onChange={e => set('ai_max_tokens', e.target.value)}
-                                            className="w-full h-1.5 bg-slate-100 rounded-full appearance-none cursor-pointer accent-primary"
+                                            className="w-full h-1.5 bg-slate-200 rounded-full appearance-none cursor-pointer accent-primary"
                                         />
                                         <div className="flex justify-between text-[8px] font-bold text-slate-400 uppercase">
                                             <span>128</span><span>4096</span><span>8192</span>
@@ -574,11 +572,10 @@ const SettingsPage = () => {
                     {activeTab === 'search' && (
                         <div className="space-y-5 animate-fade-in">
                             <div className="mb-2">
-                                <h2 className="text-xl font-black uppercase tracking-tighter text-slate-900">Search & Retrieval</h2>
-                                <p className="text-[10px] text-slate-400 font-medium uppercase tracking-widest mt-0.5">Precision, ranking strategy, and chunking parameters</p>
+                                <h2 className="text-base font-semibold text-slate-900">Search & Retrieval</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">Precision, ranking strategy, and chunking parameters</p>
                             </div>
 
-                            {/* Retrieval params */}
                             <SectionCard>
                                 <SectionTitle title="Retrieval Parameters" desc="How many results to fetch and how relevant they must be" />
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -587,15 +584,15 @@ const SettingsPage = () => {
                                         <Input type="number" min="1" max="50" value={settings.search_top_k || '5'} onChange={e => set('search_top_k', e.target.value)} />
                                     </div>
                                     <div>
-                                        <FieldLabel tip="Minimum similarity score (0–1) for a result to qualify.">Similarity Threshold</FieldLabel>
-                                        <div className="flex items-center gap-4 bg-slate-50 border border-slate-200 px-4 py-3 rounded-xl">
+                                        <FieldLabel tip="Minimum similarity score (0-1) for a result to qualify.">Similarity Threshold</FieldLabel>
+                                        <div className="flex items-center gap-4 bg-slate-50 border border-slate-200 px-4 py-3 rounded-lg">
                                             <input
                                                 type="range" min="0" max="1" step="0.01"
                                                 value={settings.search_similarity_threshold || 0.7}
                                                 onChange={e => set('search_similarity_threshold', e.target.value)}
                                                 className="flex-1 h-1.5 bg-slate-200 rounded-full appearance-none cursor-pointer accent-primary"
                                             />
-                                            <span className="text-sm font-black text-slate-900 w-10 text-right tabular-nums">
+                                            <span className="text-sm font-medium text-slate-900 w-10 text-right tabular-nums">
                                                 {settings.search_similarity_threshold || '0.70'}
                                             </span>
                                         </div>
@@ -603,7 +600,6 @@ const SettingsPage = () => {
                                 </div>
                             </SectionCard>
 
-                            {/* Chunking */}
                             <SectionCard>
                                 <SectionTitle title="Chunking Strategy" desc="How documents are split into indexed fragments" />
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -618,7 +614,6 @@ const SettingsPage = () => {
                                 </div>
                             </SectionCard>
 
-                            {/* Search modes */}
                             <SectionCard>
                                 <SectionTitle title="Search Modes" desc="Enable one or more retrieval strategies" />
                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -629,14 +624,14 @@ const SettingsPage = () => {
                                     ].map(m => {
                                         const on = settings[m.id] === 'true'
                                         return (
-                                            <label key={m.id} className={`flex items-center gap-4 p-4 rounded-xl border-2 cursor-pointer transition-all ${
-                                                on ? 'border-primary bg-primary/5' : 'border-slate-100 bg-white hover:border-slate-200'
+                                            <label key={m.id} className={`flex items-center gap-4 p-4 rounded-xl border-2 cursor-pointer transition-all duration-150 ${
+                                                on ? 'border-primary/40 bg-primary/5 shadow-md shadow-primary/10' : 'border-slate-200 bg-white hover:border-primary/20 hover:bg-primary/5 hover:shadow-sm hover:shadow-primary/5'
                                             }`}>
                                                 <div className={`p-2.5 rounded-xl transition-all ${on ? 'bg-primary text-white' : 'bg-slate-100 text-slate-400'}`}>
                                                     <m.icon className="w-4 h-4" />
                                                 </div>
                                                 <div className="flex-1 min-w-0">
-                                                    <p className={`text-[10px] font-black uppercase tracking-widest ${on ? 'text-primary' : 'text-slate-600'}`}>{m.label}</p>
+                                                    <p className={`text-[10px] font-black uppercase tracking-widest ${on ? 'text-primary' : 'text-slate-500'}`}>{m.label}</p>
                                                     <p className="text-[9px] text-slate-400 font-medium mt-0.5">{m.desc}</p>
                                                 </div>
                                                 <input type="checkbox" checked={on} onChange={e => set(m.id, String(e.target.checked))} className="sr-only" />
@@ -653,8 +648,8 @@ const SettingsPage = () => {
                     {activeTab === 'processing' && (
                         <div className="space-y-5 animate-fade-in">
                             <div className="mb-2">
-                                <h2 className="text-xl font-black uppercase tracking-tighter text-slate-900">Processing Pipeline</h2>
-                                <p className="text-[10px] text-slate-400 font-medium uppercase tracking-widest mt-0.5">Queue concurrency, batch configuration, and ingestion behaviour</p>
+                                <h2 className="text-base font-semibold text-slate-900">Processing Pipeline</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">Queue concurrency, batch configuration, and ingestion behaviour</p>
                             </div>
 
                             <SectionCard>
@@ -683,15 +678,15 @@ const SettingsPage = () => {
                                     ].map(item => {
                                         const on = settings[item.id] === 'true'
                                         return (
-                                            <div key={item.id} className={`flex items-start gap-4 p-5 rounded-xl border-2 transition-all ${
-                                                on ? 'border-primary/20 bg-primary/5' : 'border-slate-100 bg-white'
+                                            <div key={item.id} className={`flex items-start gap-4 p-4 rounded-lg border transition-all duration-150 ${
+                                                on ? 'border-primary/20 bg-primary/5 shadow-sm' : 'border-slate-200 bg-white hover:border-primary/20 hover:bg-primary/5'
                                             }`}>
-                                                <div className={`p-2.5 rounded-xl shrink-0 ${on ? 'bg-primary/15 text-primary' : 'bg-slate-100 text-slate-400'}`}>
+                                                <div className={`p-2.5 rounded-lg shrink-0 ${on ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-400'}`}>
                                                     <item.icon className="w-4 h-4" />
                                                 </div>
                                                 <div className="flex-1 min-w-0">
-                                                    <p className={`text-[10px] font-black uppercase tracking-widest ${on ? 'text-slate-900' : 'text-slate-500'}`}>{item.label}</p>
-                                                    <p className="text-[9px] text-slate-400 font-medium mt-1 leading-relaxed">{item.desc}</p>
+                                                    <p className={`text-xs font-medium ${on ? 'text-slate-900' : 'text-slate-500'}`}>{item.label}</p>
+                                                    <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">{item.desc}</p>
                                                 </div>
                                                 <Toggle checked={on} onChange={e => set(item.id, String(e.target.checked))} />
                                             </div>
@@ -706,28 +701,27 @@ const SettingsPage = () => {
                     {activeTab === 'security' && (
                         <div className="space-y-5 animate-fade-in">
                             <div className="mb-2">
-                                <h2 className="text-xl font-black uppercase tracking-tighter text-slate-900">Security & Access</h2>
-                                <p className="text-[10px] text-slate-400 font-medium uppercase tracking-widest mt-0.5">Authentication, rate limiting, and data governance</p>
+                                <h2 className="text-base font-semibold text-slate-900">Security & Access</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">Authentication, rate limiting, and data governance</p>
                             </div>
 
-                            {/* Access control */}
                             <SectionCard>
                                 <SectionTitle title="Access Control" desc="Require authorisation for destructive admin operations" />
-                                <div className={`flex items-center gap-5 p-4 rounded-xl border-2 transition-all ${
+                                <div className={`flex items-center gap-5 p-4 rounded-lg border transition-all ${
                                     settings.security_admin_access_enabled === 'true'
                                         ? 'border-primary/20 bg-primary/5'
-                                        : 'border-slate-100 bg-slate-50'
+                                        : 'border-slate-200 bg-slate-50'
                                 }`}>
-                                    <div className={`p-3 rounded-xl transition-all ${
+                                    <div className={`p-3 rounded-lg transition-all ${
                                         settings.security_admin_access_enabled === 'true'
-                                            ? 'bg-primary/15 text-primary'
+                                            ? 'bg-primary/10 text-primary'
                                             : 'bg-white border border-slate-200 text-slate-400'
                                     }`}>
                                         <ShieldAlert className="w-5 h-5" />
                                     </div>
                                     <div className="flex-1">
-                                        <p className="text-[10px] font-black uppercase tracking-widest text-slate-800">Admin Operations Filter</p>
-                                        <p className="text-[9px] text-slate-400 font-medium mt-0.5">Restrict high-risk actions to verified admin sessions only.</p>
+                                        <p className="text-xs font-medium text-slate-700">Admin Operations Filter</p>
+                                        <p className="text-[11px] text-slate-500 mt-0.5">Restrict high-risk actions to verified admin sessions only.</p>
                                     </div>
                                     <Toggle
                                         checked={settings.security_admin_access_enabled === 'true'}
@@ -736,7 +730,6 @@ const SettingsPage = () => {
                                 </div>
                             </SectionCard>
 
-                            {/* Authentication */}
                             <SectionCard>
                                 <SectionTitle title="Authentication" desc="API key and request rate control" />
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -749,17 +742,17 @@ const SettingsPage = () => {
                                                 type={showApiKey ? 'text' : 'password'}
                                                 value={settings.security_api_key || ''}
                                                 onChange={e => set('security_api_key', e.target.value)}
-                                                placeholder="vt_…"
+                                                placeholder="vt_..."
                                                 className="pr-10"
                                             />
                                             {showApiKey
                                                 ? <EyeOff onClick={() => setShowApiKey(false)} className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-primary cursor-pointer" />
-                                                : <Eye    onClick={() => setShowApiKey(true)}  className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-300 cursor-pointer hover:text-slate-500" />
+                                                : <Eye    onClick={() => setShowApiKey(true)}  className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 cursor-pointer hover:text-slate-600" />
                                             }
                                         </div>
                                         <button
                                             type="button" onClick={generateApiKey}
-                                            className="mt-2 text-[9px] font-black text-primary uppercase tracking-widest hover:underline"
+                                            className="mt-2 text-xs text-primary hover:text-primary-hover transition-colors"
                                         >
                                             + Generate new key
                                         </button>
@@ -771,14 +764,13 @@ const SettingsPage = () => {
                                 </div>
                             </SectionCard>
 
-                            {/* Data governance */}
                             <SectionCard>
                                 <SectionTitle title="Data Governance" desc="Log retention policy" />
                                 <div className="max-w-sm">
                                     <FieldLabel tip="Number of days search logs and analytics are kept before auto-deletion.">Data Retention (days)</FieldLabel>
                                     <Input type="number" min="1" max="3650" value={settings.security_data_retention || '365'} onChange={e => set('security_data_retention', e.target.value)} />
-                                    <p className="text-[9px] text-slate-400 font-medium mt-2">
-                                        Logs older than <strong className="text-slate-600">{settings.security_data_retention || 365} days</strong> will be automatically purged.
+                                    <p className="text-xs text-slate-500 mt-2">
+                                        Logs older than <strong className="text-slate-700">{settings.security_data_retention || 365} days</strong> will be automatically purged.
                                     </p>
                                 </div>
                             </SectionCard>
@@ -789,11 +781,10 @@ const SettingsPage = () => {
                     {activeTab === 'danger' && (
                         <div className="space-y-5 animate-fade-in">
                             <div className="mb-2">
-                                <h2 className="text-xl font-black uppercase tracking-tighter text-red-600">Danger Zone</h2>
-                                <p className="text-[10px] text-slate-400 font-medium uppercase tracking-widest mt-0.5">Irreversible system-wide operations — cannot be undone</p>
+                                <h2 className="text-base font-semibold text-red-500">Danger Zone</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">Irreversible system-wide operations - cannot be undone</p>
                             </div>
 
-                            {/* Warning banner */}
                             <div className="flex items-start gap-4 p-4 bg-amber-50 border border-amber-200 rounded-2xl">
                                 <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
                                 <div>
@@ -804,7 +795,6 @@ const SettingsPage = () => {
                                 </div>
                             </div>
 
-                            {/* Action cards */}
                             <div className="space-y-3">
                                 {[
                                     {
@@ -832,24 +822,24 @@ const SettingsPage = () => {
                                         severe: false
                                     },
                                 ].map(action => (
-                                    <SectionCard key={action.id} className={action.severe ? 'border-red-100' : ''}>
+                                    <SectionCard key={action.id} className={action.severe ? 'border-red-200' : ''}>
                                         <div className="flex items-center gap-5">
                                             <div className={`p-3 rounded-xl shrink-0 ${action.severe ? 'bg-red-50 text-red-500' : 'bg-slate-100 text-slate-500'}`}>
                                                 <action.icon className="w-5 h-5" />
                                             </div>
                                             <div className="flex-1 min-w-0">
-                                                <p className="text-sm font-black uppercase tracking-tighter text-slate-900">{action.label}</p>
+                                                <p className="text-sm font-medium text-slate-900">{action.label}</p>
                                                 <p className="text-[10px] text-slate-500 font-medium mt-0.5 leading-relaxed">{action.desc}</p>
                                                 <p className={`text-[9px] font-black uppercase tracking-widest mt-1.5 ${action.severe ? 'text-red-500' : 'text-slate-400'}`}>
-                                                    ⚠ {action.consequence}
+                                                    WARNING {action.consequence}
                                                 </p>
                                             </div>
                                             <button
                                                 onClick={() => openDanger(action.id)}
-                                                className={`shrink-0 px-6 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all ${
+                                                className={`shrink-0 px-6 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all duration-150 hover:scale-105 active:scale-95 ${
                                                     action.severe
-                                                        ? 'bg-red-500 text-white hover:bg-red-600 shadow-sm shadow-red-200'
-                                                        : 'bg-slate-100 text-slate-600 hover:bg-red-50 hover:text-red-500'
+                                                        ? 'bg-red-500 text-white hover:bg-red-600 hover:shadow-lg hover:shadow-red-200 shadow-sm shadow-red-100'
+                                                        : 'bg-slate-100 text-slate-600 hover:bg-red-50 hover:text-red-500 hover:border hover:border-red-200'
                                                 }`}
                                             >
                                                 Execute
@@ -866,15 +856,15 @@ const SettingsPage = () => {
             {/* ── Danger confirmation modal ── */}
             {isDangerOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
-                    <div className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm" onClick={() => setIsDangerOpen(false)} />
-                    <div className="relative w-full max-w-md bg-white rounded-3xl p-8 shadow-2xl border border-slate-100">
-                        <div className="flex flex-col items-center text-center mb-8">
-                            <div className="w-16 h-16 bg-red-50 text-red-500 rounded-2xl flex items-center justify-center mb-4 border border-red-100">
-                                <ShieldAlert className="w-8 h-8" />
+                    <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => setIsDangerOpen(false)} />
+                    <div className="relative w-full max-w-md bg-white rounded-xl p-6 shadow-2xl border border-slate-200">
+                        <div className="flex flex-col items-center text-center mb-6">
+                            <div className="w-12 h-12 bg-red-50 text-red-500 rounded-xl flex items-center justify-center mb-4 border border-red-200">
+                                <ShieldAlert className="w-6 h-6" />
                             </div>
-                            <h3 className="text-xl font-black uppercase tracking-tighter text-slate-900 mb-2">Confirm Action</h3>
-                            <p className="text-[10px] text-slate-500 font-semibold uppercase tracking-widest leading-relaxed">
-                                Type <span className="text-red-500 font-black">CONFIRM</span> to authorise this irreversible operation.
+                            <h3 className="text-lg font-semibold text-slate-900 mb-2">Confirm Action</h3>
+                            <p className="text-sm text-slate-500 leading-relaxed">
+                                Type <span className="text-red-500 font-semibold">CONFIRM</span> to authorise this irreversible operation.
                             </p>
                         </div>
                         <input
@@ -882,12 +872,12 @@ const SettingsPage = () => {
                             value={confirmInput}
                             onChange={e => setConfirmInput(e.target.value.toUpperCase())}
                             placeholder="Type CONFIRM"
-                            className="w-full bg-slate-50 border-2 border-slate-200 focus:border-red-400 focus:ring-4 focus:ring-red-50 px-4 py-3.5 text-center text-lg font-black text-slate-900 rounded-xl outline-none tracking-widest transition-all mb-5"
+                            className="w-full bg-slate-50 border border-slate-200 focus:border-red-400 focus:ring-2 focus:ring-red-100 px-4 py-3 text-center text-sm font-mono text-slate-900 rounded-lg outline-none tracking-widest transition-all mb-4"
                         />
                         <div className="flex gap-3">
                             <button
                                 onClick={() => setIsDangerOpen(false)}
-                                className="flex-1 py-3 text-[10px] font-black text-slate-500 uppercase tracking-widest bg-slate-100 hover:bg-slate-200 rounded-xl transition-all"
+                                className="flex-1 py-2.5 text-sm font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
                             >
                                 Cancel
                             </button>
@@ -895,10 +885,10 @@ const SettingsPage = () => {
                                 disabled={confirmInput !== 'CONFIRM' || executing}
                                 onClick={executeDanger}
                                 className="flex-1 py-3 text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-2
-                                    bg-red-500 text-white hover:bg-red-600 disabled:bg-slate-100 disabled:text-slate-300 disabled:cursor-not-allowed shadow-sm shadow-red-200"
+                                    bg-red-500 text-white hover:bg-red-600 disabled:bg-slate-100 disabled:text-slate-300 disabled:cursor-not-allowed"
                             >
                                 {executing ? <RefreshCcw className="w-3.5 h-3.5 animate-spin" /> : null}
-                                {executing ? 'Executing…' : 'Proceed'}
+                                {executing ? 'Executing...' : 'Proceed'}
                             </button>
                         </div>
                     </div>

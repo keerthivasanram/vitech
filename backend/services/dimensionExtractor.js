@@ -66,10 +66,26 @@ function parseUnit(val, unit, globalUnit = 'm') {
     return v; // default to meters
 }
 
+function normalizeOcr(text) {
+    return text
+        .replace(/(?<=\d)O(?=\d)/g, '0')        // 2O00 → 2000 (letter O between digits)
+        .replace(/(?<!\w)O(?=\d)/g, '0')         // O400 at word start → 0400
+        .replace(/(?<=\d)I(?=\s|[x×*\]])/g, '1') // 200I → 2001 before separator
+        .replace(/(?<!\w)l(?=\d)/g, '1');         // l500 → 1500 (lowercase L before digit)
+}
+
 function parseDimensions(input) {
     if (!input) return null;
     try {
-        let text = input.trim();
+        let text = normalizeOcr(input.trim());
+
+        // Normalize spelled-out unit names and Unicode dashes before any pattern matching
+        text = text
+            .replace(/[–—]/g, ' ')                          // en/em dash → space
+            .replace(/\bmeters?\b|\bmetres?\b/gi, 'm')                // meter/metre → m
+            .replace(/\bmillimeters?\b|\bmillimetres?\b/gi, 'mm')     // millimeter → mm
+            .replace(/\bcentimeters?\b|\bcentimetres?\b/gi, 'cm');    // centimeter → cm
+
         let dims = { L: null, W: null, H: null };
         let found = false;
         let matchIndices = [];
@@ -89,11 +105,13 @@ function parseDimensions(input) {
 
         /**
          * Label-Priority Regex:
-         * 1. Value then Label: "2000 mm L"
-         * 2. Label then Value: "L 2000 mm"
+         * 1. Label then Value: "L 2000 mm"
+         * 2. Value then Label: "2000 mm L", "1.5 (L)", "~2.1 m (H)"
+         * D (Depth) treated as W (Width). ~ tilde prefix for approximates ignored.
          */
-        const labelPriorityPattern = /\b([LWHlwh])\s*[:\s]*(\d+(?:\.\d+)?)\s*(mm|cm|m)?\b|\b(\d+(?:\.\d+)?)\s*(mm|cm|m)?\s*([LWHlwh])\b/gi;
-        
+        const labelPriorityPattern =
+            /\b([LWHDlwhd])\s*[:\s]*~?(\d+(?:\.\d+)?)\s*(mm|cm|m)?|~?(\d+(?:\.\d+)?)\s*(mm|cm|m)?\s*\(?\s*([LWHDlwhd])\s*\)?(?!\w)/gi;
+
         let labelMatches = [...text.matchAll(labelPriorityPattern)];
         if (labelMatches.length > 0) {
             for (const match of labelMatches) {
@@ -110,6 +128,15 @@ function parseDimensions(input) {
                     label = match[6].toUpperCase();
                 }
 
+                // D (Depth) maps to the first unset axis so it doesn't overwrite an already-found value.
+                // "H x W x D" → D becomes L (depth = length in industrial context).
+                if (label === 'D') {
+                    if (dims.L === null)      label = 'L';
+                    else if (dims.W === null) label = 'W';
+                    else if (dims.H === null) label = 'H';
+                    else { matchIndices.push({ start: match.index, end: match.index + match[0].length }); found = true; continue; }
+                }
+
                 if (label === 'L') dims.L = parseUnit(val, unit);
                 if (label === 'W') dims.W = parseUnit(val, unit);
                 if (label === 'H') dims.H = parseUnit(val, unit);
@@ -119,17 +146,82 @@ function parseDimensions(input) {
             }
         }
 
-        // Fallback for standard "LxWxH" without explicit L/W/H labels if labelPriority fails
+        // Word-labeled single-axis: "Length: 38m", "Overall booth width = 2.5m", "height – 3 meters"
+        // Runs after explicit L/W/H shorthand labels so it only fills still-null axes.
+        // Also catches postnominal forms: "38m long", "2.5m wide", "3m tall".
+        {
+            const wordDefs = [
+                {
+                    axis: 'L',
+                    pre:  /\b(?:overall\s+)?(?:booth\s+)?(?:length|depth|longitudinal|span|long)\s*[=:\-–—]?\s*~?(\d+(?:\.\d+)?)\s*(mm|cm|m)?\b/gi,
+                    post: /\b(\d+(?:\.\d+)?)\s*(mm|cm|m)\s+(?:long(?:itudinal)?|length|depth)\b/gi,
+                },
+                {
+                    axis: 'W',
+                    pre:  /\b(?:overall\s+)?(?:booth\s+)?(?:width|breadth)\s*[=:\-–—]?\s*~?(\d+(?:\.\d+)?)\s*(mm|cm|m)?\b/gi,
+                    post: /\b(\d+(?:\.\d+)?)\s*(mm|cm|m)\s+(?:wide|width|breadth)\b/gi,
+                },
+                {
+                    axis: 'H',
+                    pre:  /\b(?:overall\s+)?(?:booth\s+)?(?:height|clearance|vertical)\s*[=:\-–—]?\s*~?(\d+(?:\.\d+)?)\s*(mm|cm|m)?\b/gi,
+                    post: /\b(\d+(?:\.\d+)?)\s*(mm|cm|m)\s+(?:tall|high|height|clearance)\b/gi,
+                },
+            ];
+            for (const { axis, pre, post } of wordDefs) {
+                if (dims[axis] !== null) continue;
+                for (const pat of [pre, post]) {
+                    const m = pat.exec(text);
+                    if (m) {
+                        dims[axis] = parseUnit(m[1], m[2] || globalUnit);
+                        matchIndices.push({ start: m.index, end: m.index + m[0].length });
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Hybrid recovery: label-priority found L+W but H is still null.
+        // Handles "2000 m L x 1000 W X 500 mm" where the 3rd value has no "H" label.
+        // Look for an unlabeled number immediately after the last labeled match, separated by x/×/*.
+        if (found && dims.H === null && dims.L !== null && dims.W !== null && matchIndices.length > 0) {
+            const lastMatchEnd = Math.max(...matchIndices.map(m => m.end));
+            const remaining = text.slice(lastMatchEnd);
+            const unlabeled = remaining.match(/^\s*[x*×]\s*(\d+(?:\.\d+)?)\s*(mm|cm|m)?/i);
+            if (unlabeled) {
+                dims.H = parseUnit(unlabeled[1], unlabeled[2] || globalUnit);
+                matchIndices.push({ start: lastMatchEnd, end: lastMatchEnd + unlabeled[0].length });
+            }
+        }
+
+        // Fallback: pure number sequence "NxN" or "NxNxN" (2 or 3 numbers joined by x/×/*)
         if (!found) {
-            const standardPattern = /(\d+(?:\.\d+)?)\s*(mm|cm|m)?\s*(?:\s*[x*×]\s*)(\d+(?:\.\d+)?)\s*(mm|cm|m)?\s*(?:\s*[x*×]\s*)?(\d+(?:\.\d+)?)\s*(mm|cm|m)?/i;
-            let match = text.match(standardPattern);
+            // 3rd number+separator is fully optional — handles both 2D and 3D
+            const standardPattern = /(\d+(?:\.\d+)?)\s*(mm|cm|m)?\s*[x*×]\s*(\d+(?:\.\d+)?)\s*(mm|cm|m)?(?:\s*[x*×]\s*(\d+(?:\.\d+)?)\s*(mm|cm|m)?)?/i;
+            const match = text.match(standardPattern);
             if (match) {
                 dims.L = parseUnit(match[1], match[2] || globalUnit);
                 dims.W = parseUnit(match[3], match[4] || globalUnit);
                 dims.H = match[5] ? parseUnit(match[5], match[6] || globalUnit) : null;
-                
                 matchIndices.push({ start: match.index, end: match.index + match[0].length });
                 found = true;
+            }
+        }
+
+        // Diameter / Radius extraction (φ60mm, Ø60, dia 60mm, D=60, R=500mm, radius 500)
+        if (!dims.diameter) {
+            const diaPatterns = [
+                /(?:φ|Ø|dia\.?\s+|diameter\s+|D\s*=\s*)(\d+(?:\.\d+)?)\s*(mm|cm|m)?/i,
+                /(?:R\s*=\s*|radius\s+)(\d+(?:\.\d+)?)\s*(mm|cm|m)?/i,
+            ];
+            for (const p of diaPatterns) {
+                const m = text.match(p);
+                if (m) {
+                    dims.diameter = parseUnit(m[1], m[2] || globalUnit);
+                    matchIndices.push({ start: m.index, end: m.index + m[0].length });
+                    found = true;
+                    break;
+                }
             }
         }
 
@@ -150,4 +242,4 @@ function parseDimensions(input) {
     }
 }
 
-module.exports = { parseDimensions, extractIndustrialMetadata };
+module.exports = { parseDimensions, extractIndustrialMetadata, normalizeOcr };

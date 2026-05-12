@@ -34,6 +34,7 @@ const getEmbedding = async (text, file_name = 'unknown_doc', chunk_index = 0) =>
 };
 
 const BULK_EMBEDDING_API_URL = EMBEDDING_API_URL.replace('/embed', '/embed-bulk');
+const TABLE_EXTRACT_API_URL  = EMBEDDING_API_URL.replace('/embed', '/extract-tables');
 
 /**
  * Communicates with the local doc-embedding-system (Python) for a batch of text.
@@ -72,7 +73,27 @@ const getBulkEmbeddings = async (texts, file_name = 'unknown_doc', start_index =
   throw new Error(`Failed to process bulk embeddings for ${file_name} after ${maxRetries} attempts`);
 };
 
+const extractTables = async (filePath) => {
+    try {
+        const response = await axios.post(TABLE_EXTRACT_API_URL, {
+            file_path: filePath
+        }, { headers: getHeaders(), timeout: 60000 });
+
+        const { success, rows, error } = response.data;
+        if (!success || !rows || rows.length === 0) {
+            if (error) console.warn(`[TABLE_EXTRACT_WARN] ${filePath}: ${error}`);
+            return [];
+        }
+        console.log(`[TABLE_EXTRACT] ${filePath}: ${rows.length} structured rows extracted`);
+        return rows;
+    } catch (err) {
+        console.warn(`[TABLE_EXTRACT_ERROR] ${filePath}: ${err.message} — skipping`);
+        return [];
+    }
+};
+
 module.exports = {
   getEmbedding,
-  getBulkEmbeddings
+  getBulkEmbeddings,
+  extractTables
 };

@@ -1,160 +1,181 @@
 import React, { useEffect, useState } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
-import { getApiUrl } from '../config/apiConfig';
+import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig';
 import { FileText, ArrowLeft, Shield, ExternalLink, Sparkles } from "lucide-react";
 
 export default function PreviewPage() {
-  const { id } = useParams();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [docData, setDocData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [viewMode, setViewMode] = useState('original'); // 'original' or 'neural'
+    const { id } = useParams();
+    const navigate = useNavigate();
+    const location = useLocation();
+    const [docData, setDocData] = useState(null);
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState(null);
+    const [viewMode, setViewMode] = useState('original');
 
-  useEffect(() => {
-    fetch(getApiUrl(`/api/preview/${id}`))
-      .then(res => {
-          if (!res.ok) throw new Error('Neural extraction link failed');
-          return res.json();
-      })
-      .then(res => {
-        setDocData(res);
-        setLoading(false);
-      })
-      .catch(err => {
-        console.error(err);
-        setError(err.message);
-        setLoading(false);
-      });
-  }, [id]);
+    useEffect(() => {
+        fetch(getApiUrl(`/api/preview/${id}`), {
+            headers: { ...NGROK_HEADERS, 'Authorization': `Bearer ${localStorage.getItem('auth_token')}` }
+        })
+            .then(res => { if (!res.ok) throw new Error('Document not found'); return res.json(); })
+            .then(res => { setDocData(res); setLoading(false); })
+            .catch(err => { console.error(err); setError(err.message); setLoading(false); });
+    }, [id]);
 
-  if (loading) {
-      return (
-          <div className="flex flex-col items-center justify-center min-h-screen bg-slate-50 gap-6">
-              <div className="w-16 h-16 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
-              <p className="text-[10px] text-primary font-black uppercase tracking-[0.5em] animate-pulse">Initializing Neural Link...</p>
-          </div>
-      );
-  }
+    if (loading) {
+        return (
+            <div className="flex flex-col items-center justify-center min-h-screen bg-slate-50 gap-4">
+                <div className="w-10 h-10 border-2 border-slate-200 border-t-primary rounded-full animate-spin" />
+                <p className="text-xs text-slate-500 uppercase tracking-widest animate-pulse">Loading document…</p>
+            </div>
+        );
+    }
 
-  if (error || !docData) {
-      return (
-          <div className="flex flex-col items-center justify-center min-h-screen bg-slate-50 gap-6 p-12 text-center">
-              <Shield className="w-12 h-12 text-red-500 opacity-50 mb-4" />
-              <h2 className="text-2xl font-black text-slate-800 uppercase tracking-tighter">Access Denied / Not Found</h2>
-              <p className="text-slate-500 text-xs font-bold uppercase tracking-widest max-w-md">{error || "Document not found"}</p>
-              <button 
-                onClick={() => navigate(-1)}
-                className="mt-8 px-8 py-3 bg-white border border-slate-200 text-[10px] font-black uppercase tracking-widest text-slate-500 hover:text-slate-900 hover:bg-slate-50 hover:border-slate-300 shadow-sm transition-all rounded-xl"
-              >
-                  Return to Dashboard
-              </button>
-          </div>
-      );
-  }
-
-  const searchParams = new URLSearchParams(location.search);
-  const searchQuery = searchParams.get('search');
-
-  let fileUrl = getApiUrl(`/api/upload/preview?path=${encodeURIComponent(docData.path)}`);
-  if (searchQuery && docData.name.toLowerCase().endsWith('.pdf')) {
-      fileUrl += `#search=${encodeURIComponent(searchQuery)}`;
-  }
-
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-600 p-6 md:p-12 animate-page-in">
-      <div className="max-w-6xl mx-auto px-4">
-          <div className="flex items-center justify-between mb-8">
-            <button 
-              onClick={() => navigate(-1)}
-              className="flex items-center gap-2 text-[10px] font-black text-slate-500 hover:text-primary transition-all uppercase tracking-[0.3em] group"
-            >
-                <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
-                Back to Console
-            </button>
-
-            <div className="flex bg-white border border-slate-200 rounded-xl p-1 shadow-sm">
-                <button 
-                  onClick={() => setViewMode('original')}
-                  className={`px-6 py-2 text-[9px] font-black uppercase tracking-widest rounded-lg transition-all ${viewMode === 'original' ? 'bg-primary text-white shadow-md shadow-primary/20' : 'text-slate-400 hover:bg-slate-50'}`}
+    if (error || !docData) {
+        return (
+            <div className="flex flex-col items-center justify-center min-h-screen bg-slate-50 gap-4 p-8 text-center">
+                <Shield className="w-10 h-10 text-red-500 mb-2" />
+                <h2 className="text-lg font-semibold text-slate-900">Document Not Found</h2>
+                <p className="text-sm text-slate-500 max-w-sm">{error || 'Document could not be loaded.'}</p>
+                <button
+                    onClick={() => navigate(-1)}
+                    className="mt-4 px-5 py-2 bg-white border border-slate-200 text-slate-600 hover:text-slate-900 text-sm rounded-lg transition-colors shadow-sm"
                 >
-                  Original Identity
-                </button>
-                <button 
-                  onClick={() => setViewMode('neural')}
-                  className={`px-6 py-2 text-[9px] font-black uppercase tracking-widest rounded-lg transition-all ${viewMode === 'neural' ? 'bg-primary text-white shadow-md shadow-primary/20' : 'text-slate-400 hover:bg-slate-50'}`}
-                >
-                  Neural Extraction
+                    Go Back
                 </button>
             </div>
-          </div>
+        );
+    }
 
-          <div className="premium-card glass-panel bg-white/80 border border-slate-200 shadow-xl relative overflow-hidden flex flex-col min-h-[80vh] rounded-[2.5rem]">
-              <div className="neural-scanline" />
-                <div className="flex items-center justify-between px-12 py-4 border-b border-slate-100 bg-slate-50/50">
-                    <div className="flex items-center gap-6">
-                        <div className="w-10 h-10 bg-primary/10 flex items-center justify-center border border-primary/20 rounded-xl">
-                            <FileText className="w-5 h-5 text-primary" />
+    const searchParams = new URLSearchParams(location.search);
+    const searchQuery = searchParams.get('search');
+
+    const authToken = localStorage.getItem('auth_token');
+    let fileUrl = getApiUrl(`/api/upload/preview?path=${encodeURIComponent(docData.path)}${authToken ? `&token=${authToken}` : ''}`);
+    if (searchQuery && docData.name.toLowerCase().endsWith('.pdf')) {
+        fileUrl += `#search=${encodeURIComponent(searchQuery)}`;
+    }
+
+    return (
+        <div className="min-h-screen bg-slate-50 animate-page-in flex flex-col">
+            {/* Top nav */}
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-white/80 backdrop-blur-sm shrink-0">
+                <button
+                    onClick={() => navigate(-1)}
+                    className="flex items-center gap-2 text-sm text-slate-500 hover:text-slate-900 transition-colors group"
+                >
+                    <ArrowLeft className="w-4 h-4 group-hover:-translate-x-0.5 transition-transform" />
+                    Back
+                </button>
+
+                <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg shadow-sm">
+                    <button
+                        onClick={() => setViewMode('original')}
+                        className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors ${viewMode === 'original' ? 'bg-primary/10 text-primary' : 'text-slate-500 hover:text-slate-900'}`}
+                    >
+                        Original
+                    </button>
+                    <button
+                        onClick={() => setViewMode('neural')}
+                        className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors ${viewMode === 'neural' ? 'bg-primary/10 text-primary' : 'text-slate-500 hover:text-slate-900'}`}
+                    >
+                        Extracted Text
+                    </button>
+                </div>
+            </div>
+
+            {/* Main card */}
+            <div className="flex-1 flex flex-col mx-6 my-6 premium-card overflow-hidden">
+                {/* Card header */}
+                <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/50 shrink-0">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 bg-primary/10 border border-primary/20 rounded-lg flex items-center justify-center shrink-0">
+                            <FileText className="w-4 h-4 text-primary" />
                         </div>
-                        <div>
-                            <h2 className="text-lg font-black text-slate-800 uppercase tracking-tighter leading-none mb-1.5">{docData.name}</h2>
-                            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest flex items-center gap-2">
-                                <span className="w-1.5 h-1.5 bg-primary rounded-full animate-pulse" />
-                                {viewMode === 'original' ? 'NATIVE ASSET VIEW' : 'NEURAL INTELLIGENCE STREAM'}
+                        <div className="min-w-0">
+                            <h2 className="text-sm font-medium text-slate-900 truncate">{docData.name}</h2>
+                            <p className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
+                                <span className="w-1.5 h-1.5 bg-primary/60 rounded-full animate-pulse" />
+                                {viewMode === 'original' ? 'Original file' : 'Extracted text'}
                             </p>
                         </div>
                     </div>
-                    <button 
-                        onClick={() => window.open(fileUrl, '_blank')}
-                        className="p-3.5 bg-white border border-slate-200 text-slate-400 hover:text-primary hover:border-primary/30 transition-all rounded-xl shadow-sm hover:shadow-md"
+                    <button
+                        onClick={async () => {
+                            try {
+                                const res = await fetch(getApiUrl('/api/upload/open-local'), {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('auth_token')}` },
+                                    body: JSON.stringify({ filePath: docData.path })
+                                });
+                                const contentType = res.headers.get('content-type') || '';
+                                if (contentType.includes('application/json')) {
+                                    const data = await res.json();
+                                    if (!data.success) alert(data.error || 'Failed to open local file');
+                                } else {
+                                    const blob = await res.blob();
+                                    const url = URL.createObjectURL(blob);
+                                    const a = document.createElement('a');
+                                    a.href = url;
+                                    a.download = (docData.path || 'file').split(/[\\/]/).pop();
+                                    document.body.appendChild(a);
+                                    a.click();
+                                    document.body.removeChild(a);
+                                    setTimeout(() => URL.revokeObjectURL(url), 5000);
+                                }
+                            } catch (err) {
+                                console.error('Error opening local file:', err);
+                            }
+                        }}
+                        className="p-2 text-slate-400 hover:text-primary hover:bg-primary/10 rounded-lg transition-colors"
+                        title="Open from Local Directory"
                     >
-                        <ExternalLink className="w-5 h-5" />
+                        <ExternalLink className="w-4 h-4" />
                     </button>
                 </div>
 
-                <div className="flex-1 relative bg-slate-100/30">
+                {/* Content area */}
+                <div className="flex-1 relative overflow-hidden">
                     {viewMode === 'original' ? (
-                        <div className="w-full h-full min-h-[60vh]">
-                            <iframe 
-                                src={fileUrl} 
-                                className="w-full h-full border-none min-h-[70vh] bg-white" 
-                                title="Original Document"
+                        <div className="absolute inset-0 bg-white">
+                            <iframe
+                                src={fileUrl}
+                                className="w-full h-full border-none"
+                                title="Document Preview"
                             />
                         </div>
                     ) : (
-                        <div className="p-12 animate-fade-in">
-                            <div className="prose prose-slate max-w-none">
-                                <div className="flex items-center gap-3 mb-8">
-                                    <Sparkles className="w-4 h-4 text-primary" />
-                                    <span className="text-[10px] font-black text-primary uppercase tracking-[0.4em]">Decentralized Extraction Report</span>
-                                </div>
-                                <pre className="text-slate-800 font-medium leading-relaxed whitespace-pre-wrap font-mono text-sm border-l-2 border-primary/30 pl-8 py-4 bg-white rounded-2xl shadow-sm border border-slate-100 italic">
-                                    {docData.text || "No extraction data available for this neural resource."}
+                        <div className="absolute inset-0 overflow-y-auto p-6">
+                            <div className="flex items-center gap-2 mb-4">
+                                <Sparkles className="w-4 h-4 text-primary" />
+                                <span className="text-xs font-medium text-primary uppercase tracking-wider">Extracted Content</span>
+                            </div>
+                            <div className="bg-slate-50 border border-slate-200 rounded-xl p-6">
+                                <pre className="text-sm text-slate-700 font-mono leading-relaxed whitespace-pre-wrap break-words">
+                                    {docData.text || 'No extracted text available for this document.'}
                                 </pre>
                             </div>
                         </div>
                     )}
                 </div>
 
-                <div className="px-12 py-3 bg-slate-50/50 border-t border-slate-100 flex items-center justify-between">
-                    <div className="flex items-center gap-12">
+                {/* Card footer */}
+                <div className="flex items-center justify-between px-6 py-3 border-t border-slate-100 bg-slate-50/50 shrink-0">
+                    <div className="flex items-center gap-8">
                         <div>
-                            <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Integrity</p>
-                            <p className="text-[10px] font-black text-slate-900 uppercase tracking-widest">100% Secure</p>
+                            <p className="text-[10px] text-slate-400 uppercase tracking-wider mb-0.5">Integrity</p>
+                            <p className="text-xs text-slate-600">Secure</p>
                         </div>
-                        <div>
-                            <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Path</p>
-                            <p className="text-[10px] font-black text-slate-500 uppercase tracking-tighter italic truncate max-w-xs">{docData.path}</p>
+                        <div className="min-w-0">
+                            <p className="text-[10px] text-slate-400 uppercase tracking-wider mb-0.5">Path</p>
+                            <p className="text-xs text-slate-500 truncate max-w-xs font-mono">{docData.path}</p>
                         </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                        <Shield className="w-4 h-4 text-primary opacity-30" />
-                        <span className="text-[9px] font-black text-slate-400 uppercase tracking-[0.3em]">Vynex Encrypted Node</span>
+                    <div className="flex items-center gap-1.5">
+                        <Shield className="w-3.5 h-3.5 text-slate-300" />
+                        <span className="text-[10px] text-slate-400 uppercase tracking-wider">Vitech Secure</span>
                     </div>
                 </div>
-          </div>
-      </div>
-    </div>
-  );
+            </div>
+        </div>
+    );
 }

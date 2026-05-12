@@ -1,379 +1,317 @@
-const { ObjectId } = require('mongodb');
+'use strict';
+
 const { getDb } = require('../../db');
 const RankingEngine = require('./RankingEngine');
-const { extractKeywords } = require('../../utils/keywordExtractor');
-const { parseDimensions } = require('../dimensionExtractor');
+const axios = require('axios');
+
+const { PYTHON_SEARCH_URL, SEARCH_STOP_WORDS } = require('./searchUtils');
+const { buildConditionGroups, buildChunkDbQuery, buildAssetQuery, buildMetaQueryPromise, buildDimQueryPromises, buildPrefixQueryPromise, buildStructuredLabelQueryPromise, buildRangeQueryPromise } = require('./queryBuilder');
+const { applyDimensionPreFilter, applyAnyAxisFilter } = require('./dimensionFilter');
+const { scoreChunks } = require('./chunkScorer');
+const { mapResults } = require('./resultMapper');
 
 class SearchOrchestrator {
-    
-    /**
-     * Executes the upgraded structured intent search with keyword intelligence.
-     * Updated to support meters-based structured dimensions and absolute similarity sorting.
-     */
+
     static async executeSearch(params, intent) {
-        const { query, limit, offset, companyType, project, fileType } = params;
+        const { query, limit, offset, client, companyType, project, fileType, year } = params;
+        const clientFilter = client || companyType || '';
         const db = getDb();
-        const limitInt = Number(limit) || 20;
-        const offsetInt = Number(offset) || 0;
+        const { getConfig } = require('../../utils/config');
+        const config    = await getConfig();
+        const topK      = parseInt(config.search_top_k) || 20;
+        const doKeyword  = config.search_keyword_enabled !== 'false';
+        const doSemantic = config.search_semantic_enabled !== 'false';
+        let limitInt     = Number(limit) || topK;
+        const offsetInt  = Number(offset) || 0;
         const trimmedQuery = (query || '').trim();
         const requestStart = Date.now();
-        
+
         console.log(`[INTENT_DETECTED] Product: ${intent.product} | Company: ${intent.company} | Year: ${intent.year} | DocType: ${intent.docType} | isDimensionOnly: ${intent.isDimensionOnly}`);
 
-        // 1. Build Dynamic DB Query
-        const conditionGroups = [];
-        let dbQuery = {};
-        
-        // A) Basic Inclusion Filters
-        if (intent.company) conditionGroups.push({ "metadata.company": new RegExp(`\\b${intent.company}\\b`, 'i') });
-        if (intent.year) conditionGroups.push({ "metadata.year": Number(intent.year) || intent.year });
-        if (intent.docType) conditionGroups.push({ "metadata.doc_type": intent.docType });
-        
-        // UI Explicit Filters
-        if (companyType) {
-            conditionGroups.push({ "metadata.company": new RegExp(companyType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') });
-        }
-        if (project) {
-            conditionGroups.push({ "metadata.project_no": new RegExp(project.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') });
-        }
-        if (fileType) {
-            if (fileType === 'cad') {
-                conditionGroups.push({ "file_name": new RegExp(`\\.(dwg|dxf|step|stp|iges|igs|stl|obj)$`, 'i') });
-            } else if (fileType === 'images') {
-                conditionGroups.push({ "file_name": new RegExp(`\\.(jpg|jpeg|png|gif|bmp|webp|tiff|tif|svg)$`, 'i') });
-            } else {
-                conditionGroups.push({ "file_name": new RegExp(`\\.${fileType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i') });
-            }
-        }
-        
-        // Include any document that doesn't explicitly have hasDimensions: false
-        if (intent.isDimensionSearch) {
-             conditionGroups.push({ hasDimensions: { $ne: false } }); 
-        }
+        const queryWords = (trimmedQuery && trimmedQuery !== '*')
+            ? trimmedQuery.split(/\s+/).filter(w => w && !SEARCH_STOP_WORDS.has(w.toLowerCase()))
+            : [];
 
-        const productTerms = [...new Set([
-            ...(intent.product ? [intent.product] : []),
-            ...(intent.expandedKeywords || [])
-        ])];
+        // How many axes the user actually specified — drives dynamic caps and score-gap clipping
+        const specifiedAxes = intent.dimensions
+            ? ['L', 'W', 'H'].filter(k => intent.dimensions[k] !== null && intent.dimensions[k] !== undefined).length
+            : 0;
 
-        if (productTerms.length > 0) {
-            conditionGroups.push({
-                $or: productTerms.map(kw => ({
-                    search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
-                }))
-            });
-        }
+        // Dynamic result cap
+        if (intent.isFormulaDimSearch && !intent.dimensions && !intent.singleDimSearch) limitInt = 5;
+        else if (intent.singleDimSearch)                                                 limitInt = 5;
+        else if (specifiedAxes === 1)                                                    limitInt = 5;
+        else if (specifiedAxes === 2)                                                    limitInt = 8;
+        else if (queryWords.length >= 3 && !intent.isDimensionSearch)                   limitInt = 10;
+        else                                                                             limitInt = 20;
 
-        // Use an $or for product keywords instead of $and so we don't zero-out results if a keyword is missing.
-        // We will rely on the ranking engine to boost scores for chunks with MORE matching keywords.
-        if (intent.productKeywords && intent.productKeywords.length > 0) {
-            conditionGroups.push({
-                $or: intent.productKeywords.map(kw => ({
-                    search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
-                }))
-            });
-        }
+        // Build all MongoDB queries
+        const conditionGroups = buildConditionGroups(params, intent);
 
-        // If it's a dimension search, make sure we actually fetch chunks that have the numbers!
-        if (intent.isDimensionSearch && intent.dimensions) {
-            const rawNumbers = trimmedQuery.match(/\b\d+(?:\.\d+)?\b/g) || [];
-            if (rawNumbers.length > 0) {
-                conditionGroups.push({
-                    $or: rawNumbers.map(num => ({
-                        search_blob: new RegExp(`\\b${num}\\b`, 'i')
-                    }))
-                });
-            }
-        }
+        const hasSingleDimKeywords = intent.singleDimSearch &&
+            (intent.productKeywords || []).some(kw => !/^\d/.test(kw));
+        const needsTextSearch = queryWords.length > 0 && (
+            !intent.isDimensionSearch ||
+            (intent.isFormulaDimSearch && !intent.dimensions && !intent.singleDimSearch) ||
+            hasSingleDimKeywords
+        );
 
-        if (conditionGroups.length > 0) dbQuery.$and = conditionGroups;
-        if (!trimmedQuery || trimmedQuery === '*') dbQuery = {}; 
+        const dbQuery     = buildChunkDbQuery(conditionGroups, queryWords, intent, needsTextSearch);
+        const assetQuery  = buildAssetQuery(params, intent);
+        const metaQueryPromise = buildMetaQueryPromise(db, params, intent);
+        const { dimRegexPromise, dimStructuredPromise, dimAnyAxisPromise, structuredRowPromise } =
+            buildDimQueryPromises(db, intent, trimmedQuery);
 
-        console.log(`[DB_QUERY] `, JSON.stringify(dbQuery, null, 2));
+        // Prefix/substring fallback for partial-word and as-you-type queries
+        // (e.g. "meccanotec" → matches docs containing "meccanotecnica" that $text misses).
+        const prefixPromise = buildPrefixQueryPromise(db, queryWords);
 
-        const ranking = new RankingEngine();
+        // Structured-row LABEL search — boost docs whose spec table has a matching label
+        // (e.g. query "airflow" → finds docs where "Airflow" / "Air Flow" is a spec row).
+        const structuredLabelPromise = buildStructuredLabelQueryPromise(db, queryWords);
+
+        // Range query retrieval — for "blower 5000-7000 cfm" type queries.
+        // Retrieves chunks containing any value+unit pattern; numeric-range filtering happens at scoring time.
+        const rangePromise = buildRangeQueryPromise(db, intent);
+
+        // Vector search (runs in parallel)
+        const vectorQueryPromise = (doSemantic && trimmedQuery && trimmedQuery !== '*')
+            ? axios.get(PYTHON_SEARCH_URL, { params: { q: trimmedQuery, limit: 20 }, timeout: 3000 })
+                .catch(e => { console.log('[VECTOR_OFFLINE]', e.message); return { data: { results: [] } }; })
+            : Promise.resolve({ data: { results: [] } });
+
+        const chunkQueryPromise = doKeyword
+            ? db.collection('chunks')
+                .find(dbQuery)
+                .sort(dbQuery.$text ? { score: { $meta: 'textScore' } } : {})
+                .limit(Math.max(topK * 15, 500))
+                .toArray()
+            : Promise.resolve([]);
+
+        const assetQueryPromise = (!intent.isDimensionOnly && !intent.dimensions && !intent.singleDimSearch && doKeyword)
+            ? db.collection('assets').find(assetQuery).limit(100).toArray()
+            : Promise.resolve([]);
+
+        let metadataMatchedIds = null;
         let hitChunks = [];
         let hitAssets = [];
-        
+        let vectorHits = [];
+        let structuredRowDocIds = new Set();
+        let structuredLabelDocIds = new Set();
+        let rrfKeywordRank = new Map();   // file_name → rank index (0 = best in keyword retrieval)
+        let rrfVectorRank  = new Map();   // file_name → rank index (0 = best in vector retrieval)
+
         try {
-            // Include Assets search for CAD and IMAGES
-            if (!intent.isDimensionOnly && trimmedQuery !== '*') {
-                const assetQuery = {};
-                const assetConditions = [];
-                if (companyType) assetConditions.push({ "metadata.client": new RegExp(companyType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') });
-                if (project) assetConditions.push({ "metadata.project": new RegExp(project.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') });
-                if (fileType) {
-                     if (fileType === 'cad') assetConditions.push({ "fileName": new RegExp(`\\.(dwg|dxf|step|stp|iges|igs|stl|obj)$`, 'i') });
-                     else if (fileType === 'images') assetConditions.push({ "fileName": new RegExp(`\\.(jpg|jpeg|png|gif|bmp|webp|tiff|tif|svg)$`, 'i') });
-                     else assetConditions.push({ "fileName": new RegExp(`\\.${fileType.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i') });
-                } else if (trimmedQuery) {
-                     assetConditions.push({
-                         $or: [
-                             { fileName: new RegExp(trimmedQuery.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') },
-                             { "metadata.client": new RegExp(trimmedQuery.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') },
-                             { "metadata.project": new RegExp(trimmedQuery.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') },
-                             { "metadata.description": new RegExp(trimmedQuery.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i') }
-                         ]
-                     });
+            const [metaHits, chunks, assets, vectorRes, dimRegexChunks, dimStructuredChunks, dimAnyAxisChunks, structuredRowChunks, prefixChunks, structuredLabelChunks, rangeChunks] = await Promise.all([
+                metaQueryPromise, chunkQueryPromise, assetQueryPromise, vectorQueryPromise,
+                dimRegexPromise, dimStructuredPromise, dimAnyAxisPromise, structuredRowPromise,
+                prefixPromise, structuredLabelPromise, rangePromise
+            ]);
+
+            if (metaHits.length > 0) metadataMatchedIds = new Set(metaHits.map(h => h.originalId));
+            hitChunks = chunks;
+
+            if (dimRegexChunks.length > 0) {
+                const seen = new Set(hitChunks.map(c => String(c._id)));
+                for (const c of dimRegexChunks) { if (!seen.has(String(c._id))) hitChunks.push(c); }
+                console.log(`[DIM_REGEX] ${dimRegexChunks.length} dimension-specific chunks merged, total pool: ${hitChunks.length}`);
+            }
+            if (dimStructuredChunks.length > 0) {
+                const seen = new Set(hitChunks.map(c => String(c._id)));
+                for (const c of dimStructuredChunks) { if (!seen.has(String(c._id))) hitChunks.push(c); }
+                console.log(`[DIM_STRUCTURED] ${dimStructuredChunks.length} structured-dim chunks merged, total pool: ${hitChunks.length}`);
+            }
+            if (dimAnyAxisChunks.length > 0) {
+                const seen = new Set(hitChunks.map(c => String(c._id)));
+                for (const c of dimAnyAxisChunks) { if (!seen.has(String(c._id))) hitChunks.push(c); }
+                console.log(`[DIM_ANY_AXIS] ${dimAnyAxisChunks.length} any-axis dim chunks merged, pool: ${hitChunks.length}`);
+            }
+            if (prefixChunks.length > 0) {
+                const seen = new Set(hitChunks.map(c => String(c._id)));
+                for (const c of prefixChunks) { if (!seen.has(String(c._id))) hitChunks.push(c); }
+                console.log(`[PREFIX_MATCH] ${prefixChunks.length} chunks merged via prefix/substring fallback`);
+            }
+            if (rangeChunks && rangeChunks.length > 0) {
+                const seen = new Set(hitChunks.map(c => String(c._id)));
+                let merged = 0;
+                for (const c of rangeChunks) { if (!seen.has(String(c._id))) { hitChunks.push(c); merged++; } }
+                console.log(`[RANGE_RETRIEVAL] ${rangeChunks.length} unit-matching chunks (+${merged} new to pool)`);
+            }
+            console.log(`[SEARCH_POOL] text=${chunks.length} regex=${dimRegexChunks.length} structured=${dimStructuredChunks.length} anyAxis=${dimAnyAxisChunks?.length || 0} prefix=${prefixChunks?.length || 0} pool=${hitChunks.length}`);
+
+            if (structuredRowChunks.length > 0) {
+                for (const c of structuredRowChunks) {
+                    const docKey = String(c.document_id || c.file_id || c.file_name || '');
+                    if (docKey) structuredRowDocIds.add(docKey);
                 }
-                if (assetConditions.length > 0) assetQuery.$and = assetConditions;
-                hitAssets = await db.collection('assets').find(assetQuery).limit(50).toArray();
-                
-                // Add assets to ranking engine directly
-                hitAssets.forEach(asset => {
-                    ranking._addOrUpdateHit(String(asset._id), {
-                        _id: String(asset._id),
-                        original_id: asset.originalId || String(asset._id),
-                        isAsset: true,
-                        name: asset.fileName,
-                        path: asset.filePath || asset.fileName, // Use filePath if available
-                        date: asset.metadata?.uploadedAt || 'Recent',
-                        client: asset.metadata?.client || 'Unknown',
-                        project: asset.metadata?.project || 'General',
-                        tags: ['Asset', asset.type],
-                        chunk_text: asset.metadata?.description || `Asset file of type ${asset.type}`,
-                        debug_info: { score: 1.5, type: 'asset' }
-                    }, 15, `Asset file of type ${asset.type}`);
-                });
+                console.log(`[STRUCT_ROW] ${structuredRowChunks.length} row-matched chunks → ${structuredRowDocIds.size} documents`);
+            }
+            // Label-only matches (e.g. query "airflow" hits a spec row labeled "Air Flow").
+            // Tracked SEPARATELY from structuredRowDocIds so the scorer can apply a weaker boost
+            // (label match alone is a moderate signal; label+value match is the strong one).
+            // Also MERGE these chunks into the scoring pool — without this, a query for a spec-
+            // label-only term finds nothing because $text returned 0 and the chunks were unseen.
+            if (structuredLabelChunks.length > 0) {
+                const seen = new Set(hitChunks.map(c => String(c._id)));
+                let merged = 0;
+                for (const c of structuredLabelChunks) {
+                    const docKey = String(c.document_id || c.file_id || c.file_name || '');
+                    if (docKey) structuredLabelDocIds.add(docKey);
+                    if (!seen.has(String(c._id))) { hitChunks.push(c); merged++; }
+                }
+                console.log(`[STRUCT_LABEL] ${structuredLabelChunks.length} label-matched chunks (+${merged} new to pool) → ${structuredLabelDocIds.size} documents`);
             }
 
-            // Increase limit because JS does the heavy filtering for dimensions & keywords.
-            hitChunks = await db.collection('chunks').find(dbQuery).limit(400).toArray();
-            
-            // Fallback: If dimension-only query returned 0, try fetching any chunk with the exact numbers
-            if (hitChunks.length === 0 && intent.isDimensionSearch) {
-                 console.log(`[FALLBACK] hasDimensions match failed, retrying relaxed query...`);
-                 const fallbackQuery = {};
-                 const rawNumbers = trimmedQuery.match(/\b\d+(?:\.\d+)?\b/g) || [];
-                 if (rawNumbers.length > 0) {
-                     fallbackQuery.$or = rawNumbers.map(num => ({
-                         search_blob: new RegExp(`\\b${num}\\b`, 'i')
-                     }));
-                 } else if (productTerms.length > 0) {
-                     fallbackQuery.$or = productTerms.map(kw => ({
-                         search_blob: new RegExp(kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i')
-                     }));
-                 }
-                 hitChunks = await db.collection('chunks').find(fallbackQuery).limit(400).toArray();
-            }
+            hitAssets  = assets;
+            vectorHits = vectorRes?.data?.results || [];
+            if (vectorHits.length > 0)
+                console.log(`[VECTOR_HITS] ${vectorHits.length} results, top score: ${(vectorHits[0]?.score || 0).toFixed(3)}`);
+
+            // Reciprocal Rank Fusion (RRF) — build per-document rank maps for keyword and vector sources.
+            // Documents that rank high in BOTH retrievers get a cross-method confidence boost in scoring.
+            chunks.forEach((c, i) => {
+                const k = c.file_name;
+                if (k && !rrfKeywordRank.has(k)) rrfKeywordRank.set(k, i);
+            });
+            vectorHits.forEach((v, i) => {
+                const k = v.file || v.file_name;
+                if (k && !rrfVectorRank.has(k)) rrfVectorRank.set(k, i);
+            });
         } catch (e) {
             console.error('[SEARCH_DB_ERROR]', e.message);
         }
 
-        // 2. Structured Intelligence Scoring Matrix (Self-Healing for Legacy Docs)
-        for (const doc of hitChunks) {
+        const ranking = new RankingEngine();
+
+        // Integrate vector search hits
+        if (vectorHits.length > 0) {
+            vectorHits.forEach(hit => {
+                const vecScore = (hit.score || 0) * 15;
+                const hitId    = hit.file_id || hit.file || '';
+                ranking._addOrUpdateHit(hitId, {
+                    _id: hitId, original_id: hitId, file_name: hit.file || '',
+                    chunk_text: hit.text || '', search_blob: hit.text || '', metadata: {},
+                    wordCoverageRatio: 0, matchCount: 0, totalKeywords: 0,
+                    debug_info: { type: 'semantic', vector_score: parseFloat((hit.score || 0).toFixed(3)) }
+                }, vecScore, hit.text || '');
+            });
+        }
+
+        // Score assets
+        if (!intent.isDimensionOnly && !intent.dimensions && !intent.singleDimSearch && doKeyword && hitAssets.length > 0) {
+            hitAssets.forEach(asset => {
+                const assetBlob      = (asset.search_blob || asset.fileName || '').toLowerCase();
+                const assetQueryWords = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean);
+                const matched         = assetQueryWords.filter(w => w.length > 1 && assetBlob.includes(w));
+
+                if (trimmedQuery && trimmedQuery !== '*') {
+                    const textWords = assetQueryWords.filter(w => w.length > 1 && !/^\d/.test(w));
+                    if (textWords.length >= 1) {
+                        if (!textWords.every(w => assetBlob.includes(w))) return;
+                    } else if (matched.length === 0) {
+                        return;
+                    }
+                }
+                if (intent.isDimensionSearch && !intent.dimensions) {
+                    const nonDimKeywords = (intent.productKeywords || []).filter(kw => !/^\d/.test(kw));
+                    if (nonDimKeywords.length > 0 && !nonDimKeywords.some(kw => assetBlob.includes(kw.toLowerCase()))) return;
+                }
+
+                let keywordScore = 5;
+                if (trimmedQuery && trimmedQuery !== '*' && matched.length > 0) {
+                    keywordScore = matched.length === assetQueryWords.length ? 20
+                        : 10 + (matched.length / assetQueryWords.length) * 8;
+                }
+                ranking._addOrUpdateHit(String(asset._id), {
+                    _id: String(asset._id), original_id: asset.originalId || String(asset._id),
+                    isAsset: true, name: asset.fileName, path: asset.filePath || asset.fileName,
+                    date: asset.metadata?.uploadedAt || 'Recent', client: asset.metadata?.client || 'Unknown',
+                    project: asset.metadata?.project || 'General', tags: ['Asset', asset.type],
+                    chunk_text: asset.metadata?.description || `Asset file of type ${asset.type}`,
+                    debug_info: { score: keywordScore, type: 'asset' }
+                }, keywordScore, `Asset file of type ${asset.type}`);
+            });
+        }
+
+        // Last-resort fallback: pool is empty for a dimension query — fetch all dimension-bearing chunks
+        if (hitChunks.length === 0 && (intent.dimensions || intent.singleDimSearch)) {
+            console.log('[DIM_FALLBACK] Pool empty — fetching hasDimensions:true chunks');
             try {
-                // Self-Heal: If hasDimensions is missing, parse and update doc in background
-                if (doc.hasDimensions === undefined || doc.hasDimensions === null) {
-                    const autoDims = parseDimensions(doc.chunk_text || doc.search_blob || "");
-                    const hasDims = !!(autoDims && (autoDims.L || autoDims.W || autoDims.H));
-                    doc.hasDimensions = hasDims;
-                    doc.metadata = doc.metadata || {};
-                    doc.metadata.hasDimensions = hasDims;
-                    if (hasDims) {
-                        // NOTE: parseDimensions returns METERS, no need for /1000
-                        doc.metadata.dimensions = {
-                            length: autoDims.L || null,
-                            width:  autoDims.W || null,
-                            height: autoDims.H || null
-                        };
-                    }
-                    // Background update (no await here for speed)
-                    db.collection('chunks').updateOne({ _id: doc._id }, { $set: { 
-                        hasDimensions: hasDims,
-                        "metadata.hasDimensions": hasDims,
-                        "metadata.dimensions": doc.metadata.dimensions
-                    }}).catch(() => {});
-                    console.log(`[SELF_HEAL] Indexed dimensions for legacy chunk: ${doc.file_name}`);
-                }
-            } catch (healErr) {
-                console.warn(`[SELF_HEAL_FAIL] ${doc.file_name}:`, healErr.message);
+                hitChunks = await db.collection('chunks').find({ hasDimensions: true }).limit(500).toArray();
+                console.log(`[DIM_FALLBACK] Got ${hitChunks.length} hasDimensions chunks`);
+            } catch (e) {
+                console.error('[DIM_FALLBACK_ERROR]', e.message);
             }
+        }
 
-            const breakdown = { product: 0, expansion: 0, company: 0, year: 0, dimensions: 0, keywords: 0 };
-
-            // A) Product Match (+2.0)
-            if (intent.product && doc.metadata && doc.metadata.product === intent.product) {
-                breakdown.product = 2.0;
-            }
-
-            // B) Expansion Match (+0.5 per)
-            if (intent.expandedKeywords?.length > 0) {
-                const blob = (doc.search_blob || '').toLowerCase();
-                let matchCount = 0;
-                intent.expandedKeywords.forEach(kw => { if (blob.includes(kw.toLowerCase())) matchCount++; });
-                breakdown.expansion = Math.min(matchCount * 0.5, 2.0);
-            }
-
-            // C) Company & Year matching
-            if (intent.company && doc.metadata?.company?.toLowerCase().includes(intent.company.toLowerCase())) {
-                breakdown.company = doc.metadata.company.toLowerCase() === intent.company.toLowerCase() ? 1.5 : 0.8;
-            }
-            if (intent.year && doc.metadata && (String(doc.metadata.year) === String(intent.year))) {
-                breakdown.year = 1.2;
-            }
-
-            // D) Dimension Similarity (Requirement: Meters based)
-            let dimension_score = 0;
-            if (intent.isDimensionSearch && doc.metadata?.dimensions) {
-                const iDims = intent.dimensions; 
-                const dDims = doc.metadata.dimensions;
-                
-                const compare = (qVal, dbVal) => {
-                    if (qVal === null || qVal === undefined) return 1.0; 
-                    if (!dbVal) return 0.2; 
-                    const tolerance = 0.3; 
-                    const diff = Math.abs(dbVal - qVal);
-                    if (diff <= qVal * tolerance) return 1.0 - (diff / (qVal * tolerance)) * 0.5; 
-                    if (diff <= qVal * 0.6) return 0.6;
-                    return 0.1;
-                };
-
-                if (intent.isFormulaDimSearch) {
-                    dimension_score = doc.hasDimensions ? 1.5 : 0;
+        // Phase 1: Dimension pre-filter (3-axis L/W/H queries)
+        let dimPassCache = new Map();
+        if (intent.dimensions) {
+            const preFilterPool = hitChunks.slice(); // keep a copy for keyword fallback
+            const result = applyDimensionPreFilter(hitChunks, intent);
+            hitChunks    = result.hitChunks;
+            dimPassCache = result.dimPassCache;
+            if (hitChunks.length === 0) {
+                // Soft fallback: if dim pre-filter empties the pool but the query has real keywords
+                // (e.g. "paint booth 4m x 4m x 2.5m" → no exact-dim match, but "paint booth" docs exist),
+                // keep the pre-filter pool and demote intent to non-dim so they get keyword-scored.
+                const hasKeywords = (intent.productKeywords || []).some(kw => !/^\d/.test(kw) && kw.length > 2)
+                    || (intent.product && intent.product.length > 2);
+                if (hasKeywords && preFilterPool.length > 0) {
+                    console.log(`[DIM_PREFILTER] 0 chunks passed tolerance — falling back to keyword scoring on ${preFilterPool.length} pool`);
+                    hitChunks = preFilterPool;
+                    intent.dimensions = null;          // demote to keyword-led path
+                    intent.isDimensionSearch = false;
                 } else {
-                    const sL = compare(iDims.L, dDims.L || dDims.length);
-                    const sW = compare(iDims.W, dDims.W || dDims.width);
-                    const sH = compare(iDims.H, dDims.H || dDims.height);
-                    dimension_score = ((sL + sW + sH) / 3) * 1.3;
-                    if (sL >= 0.9 && sW >= 0.9 && sH >= 0.9) dimension_score += 2.0; // EXACT match boost
-                    else if (sL > 0.7 || sW > 0.7 || sH > 0.7) dimension_score += 0.5; // High partial match boost
+                    console.log('[DIM_PREFILTER] 0 chunks passed dimension tolerance — returning empty');
+                    return { results: [], total: 0, query: trimmedQuery, intent, service_status: 'ok' };
                 }
-            }
-
-            // E) Keywords Match Scoring Coverage
-            let matchCount = 0;
-            const totalKeywords = intent.productKeywords?.length || 0;
-            
-            if (totalKeywords > 0) {
-                const blob = (doc.search_blob || '').toLowerCase();
-                intent.productKeywords.forEach(kw => { 
-                    if (blob.includes(kw.toLowerCase())) matchCount++; 
-                });
-                
-                // 4. Remove irrelevant results
-                if (matchCount === 0) {
-                    continue; 
-                }
-
-                // 1. Compute keywordCoverage
-                const keywordCoverage = matchCount / totalKeywords;
-
-                // 3. Handle partial matches
-                breakdown.keywords += keywordCoverage * 1.5;
-
-                // 2. Boost full matches
-                if (matchCount === totalKeywords) {
-                    breakdown.keywords += 2.5;
-                }
-            }
-
-            // F) Final Weighted Scoring
-            const keyword_score = breakdown.product + breakdown.expansion + breakdown.company + breakdown.year + breakdown.keywords;
-            let finalScore = 0;
-
-            if (intent.isDimensionOnly) {
-                // SHARP PRECISION: If dimensions don't match well (score < 0.5), skip for spec-only searches
-                if (dimension_score < 0.5) continue;
-                finalScore = dimension_score;
             } else {
-                // 6. Combine with dimension scoring
-                finalScore = keyword_score + (dimension_score * 0.5);
-            }
-            
-            // Log details for exact dimension matching
-            if (dimension_score > 3.0) console.log(`[DIM_EXACT_HIT] ${doc.file_name} match: ${dimension_score.toFixed(2)}`);
-
-            if (finalScore > 0.1) {
-                const docId = doc.document_id ? String(doc.document_id) : doc.file_id ? String(doc.file_id) : String(doc.file_name);
-                ranking._addOrUpdateHit(docId, Object.assign({}, doc, { 
-                    original_id: docId,
-                    matchCount,
-                    totalKeywords,
-                    debug_info: {
-                        keyword_score: parseFloat(keyword_score.toFixed(2)),
-                        dimension_score: parseFloat(dimension_score.toFixed(2)),
-                        matchCount,
-                        totalKeywords
-                    }
-                }), finalScore * 10, doc.chunk_text);
+                console.log(`[DIM_PREFILTER] ${hitChunks.length} chunks passed dimension tolerance`);
             }
         }
 
+        // Phase 2: Any-axis filter (single size hint queries)
+        if (intent.singleDimSearch && intent.singleDimValues && intent.singleDimValues.length > 0 && !intent.dimensions) {
+            const { chunks, isEmpty } = applyAnyAxisFilter(hitChunks, intent);
+            if (isEmpty) return { results: [], total: 0, query: trimmedQuery, intent, service_status: 'ok' };
+            hitChunks = chunks;
+        }
+
+        // Phase 3: Score chunks and add to ranking engine
+        scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatchedIds, structuredRowDocIds, structuredLabelDocIds, rrfKeywordRank, rrfVectorRank, dimPassCache, db, ranking });
+
+        // Compute facet counts on the candidate chunk pool BEFORE pagination.
+        // One unique document per file_name; counts per company/year/extension.
+        const facetSeen = new Set();
+        const facets = { client: {}, year: {}, fileType: {} };
+        for (const c of hitChunks) {
+            const fn = c.file_name;
+            if (!fn || facetSeen.has(fn)) continue;
+            facetSeen.add(fn);
+            const co = c.metadata?.company;
+            const yr = c.metadata?.year;
+            const ext = (fn.split('.').pop() || '').toLowerCase();
+            if (co)  facets.client[co]   = (facets.client[co]   || 0) + 1;
+            if (yr)  facets.year[String(yr)] = (facets.year[String(yr)] || 0) + 1;
+            if (ext) facets.fileType[ext] = (facets.fileType[ext] || 0) + 1;
+        }
+
+        // Phase 4: Map, sort, post-filter and clip results
         const paginated = ranking.getPaginatedResults(offsetInt, limitInt);
-        
-        // Final Sort: If dimension is the primary intent, sort strictly by dimension similarity
-        if (intent.isDimensionOnly) {
-            paginated.sort((a, b) => (b.debug_info?.dimension_score || 0) - (a.debug_info?.dimension_score || 0));
-        } else {
-            // First sort by matchCount (descending), then by finalScore
-            paginated.sort((a, b) => {
-                const diff = (b.matchCount || 0) - (a.matchCount || 0);
-                if (diff !== 0) return diff;
-                return b.finalScore - a.finalScore;
-            });
-        }
+        const { finalMapped, serviceStatus, noResults } = await mapResults({
+            paginated, intent,
+            params: { clientFilter, project, fileType, sortBy: params.sortBy },
+            queryWords, db, vectorHits, specifiedAxes
+        });
 
-        const parentDocIds = paginated.map(p => p.id).filter(id => id && id !== 'null' && id !== 'undefined');
-        if (parentDocIds.length === 0) {
-            console.log(`[PIPELINE_DONE] No results found matching specifications.`);
-            return { results: [], intent, service_status: { ai_search: false, vector_db: 'Disconnected' } };
-        }
-
-        let finalMapped = [];
-        try {
-            const parentDocs = await db.collection('documents').find({
-                $or: [
-                    { _id: { $in: parentDocIds.filter(v => /^[0-9a-fA-F]{24}$/.test(v)).map(v => new ObjectId(v)) } },
-                    { id: { $in: parentDocIds.map(v => (typeof v === 'string' && !isNaN(v)) ? Number(v) : v) } },
-                    { original_id: { $in: parentDocIds } }
-                ]
-            }, { projection: { extracted_text: 0 } }).toArray();
-
-            const docMap = new Map();
-            parentDocs.forEach(d => {
-                if (d._id) docMap.set(String(d._id), d);
-                if (d.id) docMap.set(String(d.id), d);
-                if (d.original_id) docMap.set(String(d.original_id), d);
-            });
-
-            finalMapped = paginated.map(p => {
-                if (p.isAsset) {
-                    return {
-                        id: p.id,
-                        name: p.name,
-                        path: p.path,
-                        date: p.date,
-                        client: p.client,
-                        project: p.project,
-                        tags: p.tags,
-                        chunk_text: p.chunk_text,
-                        score: p.finalScore || 15,
-                        matchCount: 1,
-                        totalKeywords: 1
-                    };
-                }
-                const fullDoc = docMap.get(String(p.id)) || {};
-                return {
-                    ...p,
-                    ...fullDoc,
-                    chunk_text: p.chunk_text,
-                    score: parseFloat((p.finalScore || 0).toFixed(2)),
-                    matchCount: p.matchCount,
-                    totalKeywords: p.totalKeywords
-                };
-            });
-        } catch (mapErr) {
-            console.error(`[MAPPING_ERROR]`, mapErr.message);
-            finalMapped = paginated; // Fallback to basic hits if parent doc link fails
+        if (noResults) {
+            console.log('[PIPELINE_DONE] No results found matching specifications.');
+            return { results: [], intent, service_status: serviceStatus };
         }
 
         console.log(`[PIPELINE_DONE] Returned ${finalMapped.length} results | Duration: ${Date.now() - requestStart}ms`);
-        return {
-            results: finalMapped,
-            intent,
-            service_status: { ai_search: false, vector_db: 'Active (Proprietary Scorer)' }
-        };
+        return { results: finalMapped, intent, service_status: serviceStatus, facets };
     }
 }
 

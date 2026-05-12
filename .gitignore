@@ -11,3 +11,22 @@ tmp/
 *.pdf
 *.docx
 *.xlsx
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv
+env/
+venv/
+
+# Electron
+dist-electron/
+
+# IDEs and Tools
+.claude/
+.github/
+.vscode/
+.idea/
+.DS_Store

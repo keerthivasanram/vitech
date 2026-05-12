@@ -1,23 +1,29 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Layers, Download, ExternalLink, ArrowLeft, Loader2, ServerCrash } from 'lucide-react';
-import { getApiUrl } from '../config/apiConfig';
+import { Layers, Download, ExternalLink, ArrowLeft, Loader2, ServerCrash, CheckCircle } from 'lucide-react';
+import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig';
 
 const CadPreview = () => {
     const { fileId } = useParams();
     const navigate = useNavigate();
-    
+
     const [fileData, setFileData] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
+    const [openStatus, setOpenStatus] = useState(null); // null | 'opening' | 'success' | 'failed'
+
+    const authHeaders = {
+        ...NGROK_HEADERS,
+        'Authorization': `Bearer ${localStorage.getItem('auth_token')}`
+    };
+
+    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
     useEffect(() => {
         const fetchAsset = async () => {
             try {
-                const res = await fetch(getApiUrl(`/api/asset/${fileId}`));
-                if (!res.ok) {
-                    throw new Error('Asset not found');
-                }
+                const res = await fetch(getApiUrl(`/api/asset/${fileId}`), { headers: authHeaders });
+                if (!res.ok) throw new Error('Asset not found');
                 const data = await res.json();
                 setFileData(data);
             } catch (err) {
@@ -27,26 +33,81 @@ const CadPreview = () => {
                 setLoading(false);
             }
         };
-
         fetchAsset();
     }, [fileId]);
 
+    const getResolvedFileUrl = (url) =>
+        url && url.startsWith('/') ? getApiUrl(url) : url;
+
+    const getSoftwareName = (name) => {
+        const ext = (name || '').split('.').pop().toLowerCase();
+        if (['dwg', 'dxf'].includes(ext)) return 'AutoCAD';
+        if (['sldprt', 'sldasm', 'slddrw'].includes(ext)) return 'SolidWorks';
+        if (['ipt', 'iam'].includes(ext)) return 'Autodesk Inventor';
+        if (['step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(ext)) return 'CAD Viewer';
+        return 'Default CAD App';
+    };
+
+    const handleOpenLocal = async () => {
+        if (!fileData) return;
+
+        if (fileData.localPath) {
+            setOpenStatus('opening');
+            try {
+                const res = await fetch(getApiUrl('/api/upload/open-local'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...authHeaders },
+                    body: JSON.stringify({ filePath: fileData.localPath })
+                });
+                const contentType = res.headers.get('content-type') || '';
+                if (contentType.includes('application/json')) {
+                    const result = await res.json();
+                    if (result.success) {
+                        setOpenStatus('success');
+                    } else {
+                        setOpenStatus('failed');
+                        window.open(getResolvedFileUrl(fileData.fileUrl), '_blank');
+                    }
+                } else {
+                    // Remote: server streamed the file — trigger browser download
+                    const blob = await res.blob();
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = fileData.localPath.split(/[\\/]/).pop();
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(() => URL.revokeObjectURL(url), 5000);
+                    setOpenStatus('success');
+                }
+                setTimeout(() => setOpenStatus(null), 3000);
+            } catch {
+                setOpenStatus('failed');
+                window.open(getResolvedFileUrl(fileData.fileUrl), '_blank');
+                setTimeout(() => setOpenStatus(null), 3000);
+            }
+        } else {
+            window.open(getResolvedFileUrl(fileData.fileUrl), '_blank');
+        }
+    };
+
     if (loading) {
         return (
-            <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center">
-                <Loader2 className="w-12 h-12 text-primary animate-spin mb-4" />
-                <p className="text-sm font-bold text-slate-500 uppercase tracking-widest">Locating Asset Data...</p>
+            <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-4">
+                <Loader2 className="w-8 h-8 text-primary animate-spin" />
+                <p className="text-xs text-slate-500 uppercase tracking-wider">Locating asset…</p>
             </div>
         );
     }
 
     if (error || !fileData) {
         return (
-            <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center text-center p-6">
-                <ServerCrash className="w-16 h-16 text-rose-500 mb-6" />
-                <h1 className="text-2xl font-black text-slate-800 mb-2">Asset Resolution Failed</h1>
-                <p className="text-slate-500 mb-8 max-w-md">{error}</p>
-                <button onClick={() => navigate(-1)} className="px-6 py-3 bg-white border border-slate-200 text-slate-700 font-bold uppercase tracking-widest text-xs rounded-xl shadow-sm hover:border-slate-300">
+            <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center text-center p-8">
+                <ServerCrash className="w-12 h-12 text-red-500 mb-4" />
+                <h1 className="text-lg font-semibold text-slate-900 mb-2">Asset Not Found</h1>
+                <p className="text-sm text-slate-500 mb-6 max-w-sm">{error}</p>
+                <button onClick={() => navigate(-1)} className="px-5 py-2 bg-white border border-slate-200 text-slate-600 hover:text-slate-900 text-sm rounded-lg transition-colors shadow-sm">
                     Go Back
                 </button>
             </div>
@@ -54,79 +115,76 @@ const CadPreview = () => {
     }
 
     const { fileName, fileUrl, type, metadata } = fileData;
+    const softwareName = getSoftwareName(fileName);
 
     return (
-        <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex flex-col items-center justify-center p-4 sm:p-8 animate-page-in">
-            {/* Background Decor */}
-            <div className="fixed inset-0 pointer-events-none overflow-hidden">
-                <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-orange-500/5 blur-[120px] rounded-full" />
-                <div className="absolute bottom-1/4 right-1/4 w-[500px] h-[500px] bg-primary/5 blur-[150px] rounded-full" />
-            </div>
-
-            {/* Back Button positioned uniquely */}
-            <button 
+        <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-8 animate-page-in relative">
+            {/* Back button */}
+            <button
                 onClick={() => navigate(-1)}
-                className="absolute top-8 left-8 flex items-center gap-2 px-4 py-2 bg-white/50 backdrop-blur-md border border-slate-200 rounded-xl text-slate-600 hover:text-primary hover:border-primary/50 transition-all z-10 text-xs font-bold uppercase tracking-widest shadow-sm"
+                className="fixed top-6 left-6 flex items-center gap-2 px-3 py-2 bg-white border border-slate-200 text-slate-500 hover:text-slate-900 rounded-lg text-xs transition-colors z-10 shadow-sm"
             >
-                <ArrowLeft className="w-4 h-4" />
-                Return to Directory
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back
             </button>
 
-            <div className="w-full max-w-2xl bg-white/90 backdrop-blur-xl border border-slate-200 shadow-2xl rounded-[3rem] p-8 sm:p-12 relative z-10 text-center animate-scale-in">
-                {/* Hero Icon */}
-                <div className="w-24 h-24 sm:w-32 sm:h-32 bg-orange-50 rounded-[2rem] flex items-center justify-center mx-auto mb-8 shadow-inner border border-orange-100 relative">
-                    <div className="absolute inset-0 bg-gradient-to-tr from-orange-500/10 to-transparent rounded-[2rem]" />
-                    <Layers className="w-12 h-12 sm:w-16 sm:h-16 text-orange-500" />
+            {/* Main card */}
+            <div className="w-full max-w-md premium-card p-8 text-center">
+                {/* Icon */}
+                <div className="w-20 h-20 bg-orange-50 border border-orange-200 rounded-2xl flex items-center justify-center mx-auto mb-6">
+                    <Layers className="w-10 h-10 text-orange-500" />
                 </div>
 
-                {/* Primary Metadata */}
-                <h1 className="text-2xl sm:text-4xl font-black text-slate-900 mb-4 tracking-tight break-words">
-                    {fileName}
-                </h1>
+                {/* File name */}
+                <h1 className="text-lg font-semibold text-slate-900 mb-4 break-words px-2">{fileName}</h1>
 
-                <div className="flex flex-wrap items-center justify-center gap-3 mb-10">
-                    <span className="px-4 py-1.5 bg-orange-100 text-orange-600 text-[10px] sm:text-xs font-black uppercase tracking-widest rounded-full border border-orange-200">
-                        {type || 'CAD'} System File
+                {/* Badges */}
+                <div className="flex flex-wrap items-center justify-center gap-2 mb-8">
+                    <span className="px-3 py-1 bg-orange-50 border border-orange-200 text-orange-600 text-xs rounded-full">
+                        {type || 'CAD'} File
                     </span>
-                    <span className="px-4 py-1.5 bg-slate-100 text-slate-600 text-[10px] sm:text-xs font-black uppercase tracking-widest rounded-full border border-slate-200">
-                        Client: {metadata?.client || 'Internal'}
+                    <span className="px-3 py-1 bg-slate-100 border border-slate-200 text-slate-600 text-xs rounded-full">
+                        {metadata?.client || 'Internal'}
                     </span>
-                    <span className="px-4 py-1.5 bg-slate-100 text-slate-600 text-[10px] sm:text-xs font-black uppercase tracking-widest rounded-full border border-slate-200">
-                        Project: {metadata?.project || 'General'}
+                    <span className="px-3 py-1 bg-slate-100 border border-slate-200 text-slate-600 text-xs rounded-full">
+                        {metadata?.project || 'General'}
                     </span>
                 </div>
 
-                {/* Direct Action Buttons - per user request */}
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-4 w-full px-4 sm:px-0">
-                    <div className="flex flex-col gap-2 w-full sm:w-auto">
-                        <button 
-                            onClick={() => window.open(fileUrl, "_blank")}
-                            className="w-full sm:w-auto flex items-center justify-center gap-3 px-8 py-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-black uppercase tracking-widest border border-slate-700 rounded-2xl shadow-[0_10px_30px_rgba(15,23,42,0.2)] hover:-translate-y-1 transition-all"
+                {/* Action buttons */}
+                <div className="space-y-3">
+                    {/* Open in software */}
+                    <div>
+                        <button
+                            onClick={handleOpenLocal}
+                            disabled={openStatus === 'opening'}
+                            className="w-full flex items-center justify-center gap-2 px-5 py-3 bg-primary hover:bg-primary-hover text-white text-sm font-medium rounded-xl transition-all disabled:opacity-60"
                         >
-                            <ExternalLink className="w-5 h-5 flex-shrink-0" />
-                            Open in AutoCAD
+                            {openStatus === 'opening' ? (
+                                <><Loader2 className="w-4 h-4 animate-spin" /> Opening…</>
+                            ) : openStatus === 'success' ? (
+                                <><CheckCircle className="w-4 h-4" /> Opened in {softwareName}</>
+                            ) : (
+                                <><ExternalLink className="w-4 h-4" /> Open in {softwareName}</>
+                            )}
                         </button>
-                        <p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest max-w-[250px] mx-auto text-center mt-1">
-                            Requires AutoCAD or compatible CAD software installed
+                        <p className="text-xs text-slate-400 mt-1.5 text-center">
+                            {isLocalhost
+                                ? `Opens directly using ${softwareName} on this machine`
+                                : `Downloads file — open from Downloads with ${softwareName}`}
                         </p>
                     </div>
 
-                    <div className="flex flex-col gap-2 w-full sm:w-auto mt-4 sm:mt-0">
-                        <a 
-                            href={fileUrl} 
-                            download={fileName}
-                            className="w-full sm:w-auto flex items-center justify-center gap-3 px-8 py-4 bg-orange-500 hover:bg-orange-600 text-white text-sm font-black uppercase tracking-widest border border-orange-400 rounded-2xl shadow-[0_10px_30px_rgba(249,115,22,0.3)] hover:-translate-y-1 transition-all"
-                        >
-                            <Download className="w-5 h-5 flex-shrink-0" />
-                            Download File
-                        </a>
-                        {/* Empty spacing block to align naturally with the note beside it */}
-                        <p className="text-[9px] text-transparent font-bold uppercase tracking-widest max-w-[250px] mx-auto text-center mt-1 select-none hidden sm:block">
-                            Local Storage Download
-                        </p>
-                    </div>
+                    {/* Download */}
+                    <a
+                        href={getResolvedFileUrl(fileUrl)}
+                        download={fileName}
+                        className="w-full flex items-center justify-center gap-2 px-5 py-3 bg-slate-50 border border-slate-200 hover:border-slate-300 text-slate-600 text-sm font-medium rounded-xl transition-colors"
+                    >
+                        <Download className="w-4 h-4" />
+                        Download File
+                    </a>
                 </div>
-
             </div>
         </div>
     );

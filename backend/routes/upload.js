@@ -3,11 +3,12 @@ const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const { getDb } = require('../db');
+const { exec } = require('child_process');
 const { logActivity } = require('../utils/logger');
 const { enqueueDocument } = require('../services/queueService');
 const { previewFolder, scanFolder } = require('../services/folderScanner');
 const { processWorker } = require('../workers/processWorker');
+const { getUploadStatusSummary, listUploadStatuses, upsertUploadStatus, getBatchSummary } = require('../services/uploadStatusService');
 
 // Ensure uploads directory exists
 const UPLOADS_DIR = path.join(__dirname, '../uploads');
@@ -15,9 +16,20 @@ if (!fs.existsSync(UPLOADS_DIR)) {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
+const DEFAULT_ALLOWED_TYPES = 'PDF,DOCX,DOC,TXT,CSV,XLSX,XLS,PPTX,PPT,DWG,DXF,SLDPRT,SLDASM,SLDDRW,PRT,ASM,IPT,IAM,CATPART,CATPRODUCT,3DS,SAT,FBX,DAE,JPG,JPEG,PNG,STEP,STP,IGES,IGS,STL,OBJ';
+
+const SAFE_MIMES = [
+    'application/pdf',
+    'application/vnd',
+    'application/zip',
+    'application/octet-stream',
+    'text/',
+    'image/',
+];
+
 const storage = multer.diskStorage({
-    destination: (req, file, cb) => cb(null, UPLOADS_DIR),
-    filename: (req, file, cb) => {
+    destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+    filename: (_req, file, cb) => {
         const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
         cb(null, uniqueSuffix + '-' + file.originalname);
     }
@@ -25,41 +37,149 @@ const storage = multer.diskStorage({
 
 const upload = multer({
     storage,
-    limits: { fileSize: 100 * 1024 * 1024 }
+    limits: { fileSize: 5 * 1024 * 1024 * 1024 }, // 5 GB
+    fileFilter: (req, file, cb) => {
+        req.rejectedFileName = file.originalname;
+        const ext = path.extname(file.originalname).slice(1).toUpperCase();
+        const allowed = (process.env.ALLOWED_FILE_TYPES || DEFAULT_ALLOWED_TYPES).split(',').map(t => t.trim());
+        if (allowed.includes(ext)) {
+            cb(null, true);
+        } else {
+            cb(new Error(`File type .${ext.toLowerCase()} is not allowed`));
+        }
+    }
 });
+
+async function checkMime(filePath) {
+    try {
+        const { fileTypeFromFile } = await import('file-type');
+        const detected = await fileTypeFromFile(filePath);
+        if (!detected) return true; // unknown type — let through (text files have no magic bytes)
+        return SAFE_MIMES.some(prefix => detected.mime.startsWith(prefix));
+    } catch {
+        return true; // if file-type fails, don't block
+    }
+}
+
+/**
+ * Matches filename against known client names (case-insensitive substring).
+ * Sorts candidates longest-first so "Acme Corp" beats "Acme" when both match.
+ */
+async function detectClientFromFilename(fileName) {
+    try {
+        const db = require('../db').getDb();
+        const clients = await db.collection('documents').distinct('client', {
+            client: { $nin: [null, '', 'Unknown'] }
+        });
+        const nameLower = fileName.toLowerCase();
+        const candidates = clients.filter(Boolean).sort((a, b) => b.length - a.length);
+        for (const client of candidates) {
+            if (nameLower.includes(client.toLowerCase())) return client;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
 
 router.get('/test', (req, res) => res.json({ status: 'WORKING' }));
 
 /**
  * Standard Upload
  */
-router.post('/', upload.single('file'), async (req, res) => {
+router.post('/', (req, res, next) => {
+    upload.single('file')(req, res, async err => {
+        if (err instanceof multer.MulterError || err) {
+            const fileName = req.file?.originalname || req.rejectedFileName || 'Unknown File';
+            const jobId = Date.now().toString() + '-' + Math.random().toString(36).substring(2, 7);
+            const batchId = req.body?.batchId || null;
+
+            try {
+                await upsertUploadStatus(jobId, {
+                    fileId: jobId,
+                    fileName: fileName,
+                    status: 'failed',
+                    error: err.message || 'Upload rejected by security policy',
+                    phase: 'upload_validation',
+                    progress: 100,
+                    batchId
+                });
+            } catch (dbErr) {
+                console.error('[UPLOAD_LOG_ERROR] Could not log rejected file:', dbErr);
+            }
+
+            return res.status(400).json({ error: err.message || 'Upload rejected' });
+        }
+        next();
+    });
+}, async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
+    const filePath = req.file.path;
+    const fileName = req.file.originalname;
+
     try {
-        const { clientName, projectName, qn, tags, description } = req.body;
-        const filePath = req.file.path;
-        const fileName = req.file.originalname;
+        // File size guard using live settings
+        const { getConfig } = require('../utils/config');
+        const config = await getConfig();
+        const maxMB = parseInt(config.max_file_size) || 5120; // default 5 GB
+        if (req.file.size > maxMB * 1024 * 1024) {
+            fs.unlinkSync(filePath);
+            return res.status(400).json({ error: `File exceeds maximum allowed size of ${maxMB}MB` });
+        }
 
-        const originalId = Date.now().toString() + '-' + Math.random().toString(36).substr(2, 5);
+        // MIME validation — block files that lie about their extension
+        const mimeOk = await checkMime(filePath);
+        if (!mimeOk) {
+            fs.unlinkSync(filePath);
+            const jobId = Date.now().toString() + '-' + Math.random().toString(36).substring(2, 7);
+            await upsertUploadStatus(jobId, {
+                fileId: jobId,
+                fileName: fileName,
+                status: 'failed',
+                error: 'File content does not match a permitted type (MIME mismatch)',
+                phase: 'mime_validation',
+                progress: 100,
+                batchId: req.body?.batchId || null
+            });
+            return res.status(400).json({ error: 'File content does not match a permitted type' });
+        }
 
-        // Background Process: Move to queue for persistent visibility and non-blocking response
+        const trim = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+        let   clientName  = trim(req.body.clientName, 100);
+        if (!clientName) {
+            const detected = await detectClientFromFilename(fileName);
+            if (detected) {
+                clientName = detected;
+                console.log(`[AUTO_CLIENT] Detected "${detected}" from filename "${fileName}"`);
+            } else {
+                clientName = 'Unknown';
+            }
+        }
+        const year        = trim(req.body.year, 10);
+        const productName = trim(req.body.productName, 200);
+        const productSize = trim(req.body.productSize, 100);
+        const projectName = trim(req.body.projectName, 200) || 'Internal';
+        const keywords    = trim(req.body.keywords, 500);
+        const batchId     = trim(req.body.batchId, 64) || null;
+        const originalId  = Date.now().toString() + '-' + Math.random().toString(36).substring(2, 7);
+
         console.log(`[QUEUE_UPLOAD] Enqueueing ${fileName} for background processing...`);
         const jobId = await enqueueDocument(filePath, {
             fileName,
-            client: clientName || 'Unknown',
-            project: projectName || 'Internal',
-            qn: qn || 'N/A',
-            tags: tags ? tags.split(',').map(t => t.trim()) : [],
-            description: description || '',
-            originalId
+            client: clientName,
+            year,
+            productName,
+            productSize,
+            project: projectName,
+            keywords,
+            originalId,
+            batchId
         });
 
-        // Start worker if not already running
         processWorker();
-
         logActivity('Upload', `Enqueued file for background indexing: ${fileName}`, 'success');
-        res.json({ success: true, originalId, status: 'queued', jobId });
+        res.json({ success: true, originalId, status: 'queued', jobId, batchId });
     } catch (err) {
         console.error('[UPLOAD_ERROR]:', err);
         res.status(500).json({ error: 'Background ingestion queuing failed', details: err.message });
@@ -67,35 +187,130 @@ router.post('/', upload.single('file'), async (req, res) => {
 });
 
 /**
- * Process Existing
+ * Open a local file.
+ * - Localhost clients: open in OS default application via exec (original behavior).
+ * - Remote clients (ngrok, LAN): stream the file so the browser can open/download it.
  */
-router.post('/process-existing', async (req, res) => {
-    const { filePath, clientName, projectName, quotationNumber, tags, description } = req.body;
-    const normalizedPath = filePath.replace(/\\/g, '/');
+router.post('/open-local', async (req, res) => {
+    const { filePath } = req.body;
 
-    if (!fs.existsSync(normalizedPath)) {
-        return res.status(404).json({ error: 'File not found', triedPath: normalizedPath });
+    if (!filePath) {
+        return res.status(400).json({ success: false, error: 'File path is required' });
     }
 
     try {
+        const normalizedPath = path.resolve(filePath.replace(/\\/g, '/'));
+
+        // Path traversal guard — if DATA_STORAGE_PATH is set, restrict to that base
+        const ALLOWED_BASE = process.env.DATA_STORAGE_PATH ? path.resolve(process.env.DATA_STORAGE_PATH) : null;
+        if (ALLOWED_BASE && !normalizedPath.startsWith(ALLOWED_BASE + path.sep) && normalizedPath !== ALLOWED_BASE) {
+            return res.status(403).json({ success: false, error: 'Path not allowed' });
+        }
+
+        if (!fs.existsSync(normalizedPath)) {
+            return res.status(404).json({ success: false, error: 'File does not exist on the local system' });
+        }
+
+        // Determine the real client IP.
+        // When accessed via ngrok or any reverse proxy, the direct connection appears as
+        // 127.0.0.1 (the proxy process), but the true client IP is in X-Forwarded-For.
+        // Reading that header correctly identifies remote testers coming through ngrok.
+        const forwardedFor = (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+        const directIp     = req.ip || req.connection?.remoteAddress || '';
+        const effectiveIp  = forwardedFor || directIp;
+        const LOCAL_IPS    = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+        const isLocalClient = LOCAL_IPS.has(effectiveIp);
+
+        if (!isLocalClient) {
+            return res.download(normalizedPath, path.basename(normalizedPath), (err) => {
+                if (err && !res.headersSent) {
+                    console.error('[OPEN_LOCAL_STREAM_ERROR]:', err);
+                    res.status(500).json({ success: false, error: 'Failed to stream file' });
+                }
+            });
+        }
+
+        // Localhost: open in OS default application
+        let command;
+        if (process.platform === 'win32') {
+            command = `start "" "${normalizedPath}"`;
+        } else if (process.platform === 'darwin') {
+            command = `open "${normalizedPath}"`;
+        } else {
+            command = `xdg-open "${normalizedPath}"`;
+        }
+
+        exec(command, (error) => {
+            if (error) {
+                // File may be locked by the processing pipeline — fall back to streaming it to the browser.
+                console.warn('[OPEN_LOCAL_FALLBACK] exec failed (file locked?), streaming instead:', error.message);
+                if (!res.headersSent) {
+                    return res.download(normalizedPath, path.basename(normalizedPath), (dlErr) => {
+                        if (dlErr && !res.headersSent) {
+                            res.status(500).json({ success: false, error: 'File is locked and could not be streamed' });
+                        }
+                    });
+                }
+                return;
+            }
+            res.json({ success: true, message: 'File opened successfully' });
+        });
+    } catch (error) {
+        console.error('[OPEN_LOCAL_ERROR]:', error);
+        res.status(500).json({ success: false, error: 'Server error while opening file' });
+    }
+});
+
+/**
+ * Process Existing (folder or single file)
+ */
+router.post('/process-existing', async (req, res) => {
+    try {
+        const { filePath } = req.body;
+        const { clientName, year, productName, productSize, projectName, keywords } = req.body;
+        const normalizedPath = filePath.replace(/\\/g, '/');
+
+        if (!fs.existsSync(normalizedPath)) {
+            return res.status(404).json({ error: 'File not found', triedPath: normalizedPath });
+        }
+
         const stats = fs.statSync(normalizedPath);
 
         if (stats.isDirectory()) {
-            const result = await scanFolder(normalizedPath, { client: clientName, project: projectName, qn: quotationNumber, tags });
+            const result = await scanFolder(normalizedPath, {
+                client: clientName,
+                year,
+                productName,
+                productSize,
+                project: projectName,
+                keywords
+            });
             processWorker();
-            return res.json({ success: true, mode: 'bulk', count: result.addedFiles });
+            return res.json({ success: true, mode: 'bulk', count: result.addedFiles, addedFiles: result.addedFiles, batchId: result.batchId });
         }
 
         const fileName = path.basename(normalizedPath);
-        const originalId = Date.now().toString() + '-' + Math.random().toString(36).substr(2, 5);
+        const originalId = Date.now().toString() + '-' + Math.random().toString(36).substring(2, 7);
+
+        let resolvedClient = clientName || '';
+        if (!resolvedClient) {
+            const detected = await detectClientFromFilename(fileName);
+            if (detected) {
+                resolvedClient = detected;
+                console.log(`[AUTO_CLIENT] Detected "${detected}" from filename "${fileName}"`);
+            } else {
+                resolvedClient = 'Unknown';
+            }
+        }
 
         const jobId = await enqueueDocument(normalizedPath, {
             fileName,
-            client: clientName || 'Unknown',
+            client: resolvedClient,
+            year: year || '',
+            productName: productName || '',
+            productSize: productSize || '',
             project: projectName || 'Internal',
-            qn: quotationNumber || 'N/A',
-            tags: tags ? (Array.isArray(tags) ? tags : tags.split(',').map(t => t.trim())) : [],
-            description: description || '',
+            keywords: keywords || '',
             originalId
         });
 
@@ -118,30 +333,25 @@ router.post('/bulk-stats', async (req, res) => {
 
 router.get('/bulk-queue-status', async (req, res) => {
     try {
-        const db = getDb();
         const { client, project } = req.query;
-        const filter = {};
-        if (client) filter.client = client;
-        if (project) filter.project = project;
-
-        const stats = await db.collection('processing_queue').aggregate([
-            { $match: filter },
-            { $group: { _id: "$status", count: { $sum: 1 } } }
-        ]).toArray();
-
-        const counts = { pending: 0, processing: 0, completed: 0, failed: 0, total: 0 };
-        stats.forEach(r => { counts[r._id] = r.count; counts.total += r.count; });
-
-        res.json({ success: true, counts });
+        const summary = await getUploadStatusSummary({ client, project });
+        res.json({ success: true, counts: summary.counts, failedFiles: summary.failedFiles });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Alias for global store synchronization
 router.get('/status', async (req, res) => {
     try {
-        const { fileIngestionQueue } = require('../services/queueService');
-        const jobs = await fileIngestionQueue.getJobs(['active', 'waiting', 'failed', 'completed'], 0, 50);
-        res.json({ success: true, processes: jobs });
+        const processes = await listUploadStatuses({}, { limit: 200 });
+        res.json({ success: true, processes });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+router.get('/batch-summary/:batchId', async (req, res) => {
+    try {
+        const summary = await getBatchSummary(req.params.batchId);
+        res.json({ success: true, ...summary });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }

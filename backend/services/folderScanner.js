@@ -1,104 +1,151 @@
 const fs = require('fs');
 const path = require('path');
 const db = require('../db');
-const { enqueueDocument } = require('./queueService');
+const { bulkEnqueue } = require('./queueService');
+
+const SUPPORTED_EXTENSIONS = new Set([
+    '.pdf', '.docx', '.doc', '.txt', '.csv', '.xlsx', '.xls', '.pptx',
+    '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.svg',
+    '.dwg', '.dxf', '.sldprt', '.sldasm', '.slddrw', '.prt', '.asm',
+    '.ipt', '.iam', '.catpart', '.catproduct', '.3ds', '.sat', '.fbx', '.dae',
+    '.step', '.stp', '.iges', '.igs', '.stl', '.obj'
+]);
 
 /**
- * Recursively scans a folder and adds supported files to the processing queue.
- * @param {string} folderPath - Path to scan
- * @returns {Promise<{total: number, added: number}>}
+ * Recursively scans a folder and bulk-enqueues supported files.
+ * Two-pass approach: collect first (no DB), then batch duplicate-check and bulk-insert.
+ *
+ * @param {string} folderPath
+ * @param {object} metadata - { client, project, year, productName, productSize, keywords }
+ * @returns {Promise<{totalFiles, addedFiles, batchId}>}
  */
 const scanFolder = async (folderPath, metadata = {}) => {
-  const supportedExtensions = ['.pdf', '.docx', '.doc', '.txt', '.csv', '.xlsx', '.xls', '.pptx', '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.svg', '.dwg', '.dxf', '.step', '.stp', '.iges', '.igs', '.stl', '.obj'];
-  let totalFiles = 0;
-  let addedFiles = 0;
-  const database = db.getDb();
+    const database = db.getDb();
+    const batchId = Date.now().toString(36) + '-' + Math.random().toString(36).substr(2, 8);
 
-  const { client, project, department, author, doc_type, confidentiality, qn, tags } = metadata;
-  const tagsArray = Array.isArray(tags) ? tags : (tags ? tags.split(',').map(t => t.trim()) : []);
+    if (!fs.existsSync(folderPath)) throw new Error(`Folder path does not exist: ${folderPath}`);
 
-  const traverse = async (dir) => {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      
-      if (entry.isDirectory()) {
-        await traverse(fullPath);
-      } else {
-        const ext = path.extname(entry.name).toLowerCase();
-        if (supportedExtensions.includes(ext)) {
-          totalFiles++;
-          
-          // Fast duplicate check before queuing
-          const duplicate = await database.collection('documents').findOne({ name: entry.name });
-          if (duplicate) {
-              console.log(`[SCANNER] Skipped existing document: ${entry.name}`);
-              continue;
-          }
-          
-          // Dispatch to fast RAM Queue
-          await enqueueDocument(fullPath, {
-            fileName: entry.name,
-            client: client || 'Bulk Ingest',
-            project: project || 'Server Repository',
-            qn: qn || 'AUTO',
-            tags: tagsArray
-          });
-          addedFiles++;
+    // ── Pass 1: Collect all valid file paths (synchronous, no DB calls) ────────
+    const collected = [];
+    const collectFiles = (dir) => {
+        let entries;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+        catch { return; } // skip unreadable dirs
+        for (const entry of entries) {
+            const fullPath = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                collectFiles(fullPath);
+            } else {
+                const ext = path.extname(entry.name).toLowerCase();
+                if (SUPPORTED_EXTENSIONS.has(ext)) {
+                    collected.push({ filePath: fullPath, fileName: entry.name });
+                }
+            }
         }
-      }
+    };
+    collectFiles(folderPath);
+
+    const totalFiles = collected.length;
+    if (totalFiles === 0) return { totalFiles: 0, addedFiles: 0, batchId };
+
+    // ── Batch duplicate check — 1 query instead of N findOne calls ───────────
+    const fileNames = collected.map(f => f.fileName);
+    const existingDocs = await database.collection('documents')
+        .find({ name: { $in: fileNames } }, { projection: { name: 1, _id: 0 } })
+        .toArray();
+    const existingNames = new Set(existingDocs.map(d => d.name));
+
+    // ── Smart client/project detection from folder path ───────────────────────
+    let resolvedClient  = metadata.client  || null;
+    let resolvedProject = metadata.project || null;
+
+    if (!resolvedClient || !resolvedProject) {
+        const [knownClients, knownProjects] = await Promise.all([
+            database.collection('documents').distinct('client',  { client:  { $nin: [null, '', 'Unknown', 'Bulk Ingest'] } }),
+            database.collection('documents').distinct('project', { project: { $nin: [null, '', 'Internal', 'Server Repository'] } }),
+        ]);
+        // Sort longest-first so "Acme Corp" matches before "Acme"
+        knownClients.sort((a, b)  => b.length - a.length);
+        knownProjects.sort((a, b) => b.length - a.length);
+
+        const pathLower = folderPath.toLowerCase();
+        if (!resolvedClient) {
+            for (const c of knownClients) {
+                if (pathLower.includes(c.toLowerCase())) { resolvedClient = c; break; }
+            }
+        }
+        if (!resolvedProject) {
+            for (const p of knownProjects) {
+                if (pathLower.includes(p.toLowerCase())) { resolvedProject = p; break; }
+            }
+        }
+        resolvedClient  = resolvedClient  || 'Bulk Ingest';
+        resolvedProject = resolvedProject || 'Server Repository';
+        console.log(`[SCANNER] Auto-detected — client: "${resolvedClient}", project: "${resolvedProject}"`);
     }
-  };
 
-  if (!fs.existsSync(folderPath)) {
-    throw new Error(`Folder path does not exist: ${folderPath}`);
-  }
+    // ── Build job list, filter duplicates ────────────────────────────────────
+    const filesToAdd = collected
+        .filter(f => {
+            if (existingNames.has(f.fileName)) {
+                console.log(`[SCANNER] Skipped existing: ${f.fileName}`);
+                return false;
+            }
+            return true;
+        })
+        .map(f => ({
+            filePath: f.filePath,
+            metadata: {
+                fileName:    f.fileName,
+                client:      resolvedClient,
+                project:     resolvedProject,
+                year:        metadata.year        || '',
+                productName: metadata.productName || '',
+                productSize: metadata.productSize || '',
+                keywords:    metadata.keywords    || '',
+            }
+        }));
 
-  await traverse(folderPath);
-  return { totalFiles, addedFiles };
+    // ── Single bulk enqueue (1 insertMany instead of N upserts) ─────────────
+    if (filesToAdd.length > 0) {
+        await bulkEnqueue(filesToAdd, batchId);
+    }
+
+    console.log(`[SCANNER] ${totalFiles} found, ${filesToAdd.length} queued (batchId: ${batchId})`);
+    return { totalFiles, addedFiles: filesToAdd.length, batchId };
 };
 
 /**
- * Recursively scans a folder and groups valid files by extension, without modifying DB.
- * @param {string} folderPath - Path to scan
- * @returns {Promise<{total: number, counts: Object}>}
+ * Preview folder contents without enqueuing — groups files by extension.
+ * @param {string} folderPath
+ * @returns {Promise<{totalFiles, counts}>}
  */
 const previewFolder = async (folderPath) => {
-  const supportedExtensions = ['.pdf', '.docx', '.doc', '.txt', '.csv', '.xlsx', '.xls', '.pptx', '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.svg', '.dwg', '.dxf', '.step', '.stp', '.iges', '.igs', '.stl', '.obj'];
-  let totalFiles = 0;
-  const counts = {};
+    if (!fs.existsSync(folderPath)) throw new Error(`Folder path does not exist: ${folderPath}`);
 
-  const traverse = async (dir) => {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    let totalFiles = 0;
+    const counts = {};
 
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      
-      if (entry.isDirectory()) {
-        await traverse(fullPath);
-      } else {
-        const ext = path.extname(entry.name).toLowerCase();
-        if (supportedExtensions.includes(ext)) {
-          totalFiles++;
-          // Group by extension (without dot). Treat related extensions as same if needed, or exact ext.
-          const type = ext.substring(1);
-          counts[type] = (counts[type] || 0) + 1;
+    const traverse = (dir) => {
+        let entries;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+        catch { return; }
+        for (const entry of entries) {
+            if (entry.isDirectory()) {
+                traverse(path.join(dir, entry.name));
+            } else {
+                const ext = path.extname(entry.name).toLowerCase();
+                if (SUPPORTED_EXTENSIONS.has(ext)) {
+                    totalFiles++;
+                    const type = ext.substring(1);
+                    counts[type] = (counts[type] || 0) + 1;
+                }
+            }
         }
-      }
-    }
-  };
+    };
 
-  if (!fs.existsSync(folderPath)) {
-    throw new Error(`Folder path does not exist: ${folderPath}`);
-  }
-
-  await traverse(folderPath);
-  return { totalFiles, counts };
+    traverse(folderPath);
+    return { totalFiles, counts };
 };
 
-module.exports = {
-  scanFolder,
-  previewFolder
-};
-
+module.exports = { scanFolder, previewFolder };

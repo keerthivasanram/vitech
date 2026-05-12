@@ -1,8 +1,8 @@
 'use strict';
 
 const path = require('path');
-const { setWorkerCallback }                                    = require('../services/queueService');
-const { getFileType, processTextFile, processMetadataOnly }   = require('../services/fileProcessor');
+const { setWorkerCallback, updateUploadProcessingStatus } = require('../services/queueService');
+const { getFileType, processTextFile, processMetadataOnly } = require('../services/fileProcessor');
 
 /**
  * Route a single queued job to the correct processing pipeline based on file type.
@@ -18,19 +18,33 @@ const { getFileType, processTextFile, processMetadataOnly }   = require('../serv
 const processDocument = async (jobId, filePath, metadata) => {
   const fileName = metadata.fileName || path.basename(filePath);
   const fileType = getFileType(fileName);
+  const reportProgress = async (progress, updates = {}) => {
+    await updateUploadProcessingStatus(jobId, {
+      fileId: metadata.originalId || jobId,
+      fileName,
+      filePath,
+      client: metadata.client || 'Unknown',
+      project: metadata.project || 'Internal',
+      progress,
+      status: 'processing',
+      queueState: 'processing',
+      ...updates
+    });
+  };
 
   console.log(`[WORKER] Job ${jobId}: "${fileName}" → ${fileType}`);
 
   switch (fileType) {
     case 'TEXT':
-      return await processTextFile(filePath, metadata);
+      return await processTextFile(filePath, metadata, reportProgress);
 
     case 'CAD':
     case 'IMAGE':
-      return await processMetadataOnly(filePath, metadata);
+      return await processMetadataOnly(filePath, metadata, reportProgress);
 
     default:
       console.warn(`[WORKER_SKIP] "${fileName}": unsupported file type — no action taken.`);
+      await reportProgress(100, { status: 'completed', queueState: 'completed', phase: 'skipped-unsupported' });
       return { status: 'skipped', reason: 'unsupported_type' };
   }
 };
@@ -45,6 +59,6 @@ const startWorker = () => {
 };
 
 // Legacy no-op — kept to avoid breaking existing import sites that call processWorker()
-const processWorker = async () => {};
+const processWorker = async () => { };
 
 module.exports = { processWorker, startWorker, processDocument };

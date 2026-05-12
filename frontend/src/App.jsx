@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Sidebar } from './components/Sidebar'
-import { Navigate, Routes, Route, useNavigate, useLocation } from 'react-router-dom'
-import { Bell, Search, Cpu, User, Brain, Menu, LogOut, ShieldCheck, Zap } from 'lucide-react'
+import Header from './components/Header'
+import { Navigate, Routes, Route, useLocation } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import Dashboard from './pages/Dashboard'
 import SearchPage from './pages/Search'
@@ -13,128 +13,122 @@ import RecentFiles from './pages/RecentFiles'
 import ClientsPage from './pages/Clients'
 import ProjectsPage from './pages/Projects'
 import SettingsPage from './pages/Settings'
-import AIChatPage from './pages/AIChat/AIChatPage'
 import Login from './pages/Login'
+import HelpPage from './pages/Help'
+import RoleProtectedRoute from './components/RoleProtectedRoute'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { Toaster } from 'react-hot-toast'
+import useUploadStore from './store/useUploadStore'
+import { Loader2, CheckCircle, ChevronDown, ChevronUp, X, Sparkles } from 'lucide-react'
 
-const ProtectedRoute = ({ children }) => {
-    const { isAuthenticated, loading } = useAuth();
-    const location = useLocation();
+function UploadProgressFloat() {
+    const { uploadStatuses, batchSummary, clearBatch } = useUploadStore()
+    const location = useLocation()
+    const [minimized, setMinimized] = useState(false)
 
-    if (loading) return (
-        <div className="min-h-screen flex items-center justify-center bg-slate-950">
-            <div className="flex flex-col items-center gap-6">
-                <div className="w-16 h-16 border-4 border-primary/20 border-t-primary rounded-full animate-spin shadow-lg shadow-primary/20" />
-                <p className="text-[10px] font-black text-primary uppercase tracking-[0.4em] animate-pulse">Synchronizing Neural State...</p>
-            </div>
-        </div>
-    );
+    // Don't show on the upload page — it already shows inline
+    if (location.pathname === '/upload') return null
 
-    if (!isAuthenticated) {
-        return <Navigate to="/login" state={{ from: location }} replace />;
-    }
+    const processingFiles = uploadStatuses.filter(f => f.status === 'processing')
+    const queuePending = uploadStatuses.filter(f => f.queueState === 'pending' || f.status === 'processing').length
+    const queueDone = uploadStatuses.filter(f => f.status === 'completed').length
+    const queueFailed = uploadStatuses.filter(f => f.status === 'failed').length
+    const uploadProgress = processingFiles.length > 0
+        ? Math.round(processingFiles.reduce((s, f) => s + (Number(f.progress) || 0), 0) / processingFiles.length)
+        : 0
 
-    return children;
-};
+    const hasUploadActivity = processingFiles.length > 0 || queuePending > 0
+    const hasBatch = batchSummary && batchSummary.total > 0
+    const batchDone = hasBatch && batchSummary.pending === 0 && batchSummary.processing === 0
 
-const Header = ({ onMenuClick, isFocusMode }) => {
-    const navigate = useNavigate();
-    const location = useLocation();
-    const { user, logout } = useAuth();
-    const isSearch = location.pathname === '/search';
-    const isChat = location.pathname === '/ai-chat';
+    if (!hasUploadActivity && !hasBatch) return null
 
     return (
-        <header className={`items-center py-4 border-b border-slate-200/50 flex justify-between px-12 animate-sidebar-in transition-all duration-300 ${
-            isFocusMode ? 'mb-4' : 'mb-8'
-        }`}>
-            {/* Left: Action & Switch */}
-            <div className="flex items-center gap-6">
-                {isFocusMode && (
-                    <button 
-                        onClick={onMenuClick}
-                        className="p-3 bg-white border border-slate-200 shadow-sm rounded-xl text-slate-500 hover:text-primary hover:border-primary/30 transition-all hover:scale-110 active:scale-95"
-                    >
-                        <Menu className="w-5 h-5" />
+        <div className="fixed bottom-4 right-4 z-50 w-72 shadow-2xl rounded-xl border border-slate-200 bg-white overflow-hidden">
+            {/* Header */}
+            <div className="flex items-center justify-between px-3 py-2 bg-primary/5 border-b border-slate-200">
+                <div className="flex items-center gap-2">
+                    {batchDone
+                        ? <CheckCircle className="w-3.5 h-3.5 text-emerald-500" />
+                        : <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />}
+                    <span className="text-xs font-semibold text-slate-700">
+                        {batchDone ? 'Ingestion complete' : 'Uploading in background…'}
+                    </span>
+                </div>
+                <div className="flex items-center gap-1">
+                    <button onClick={() => setMinimized(m => !m)} className="p-1 text-slate-400 hover:text-slate-700 transition-colors">
+                        {minimized ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                     </button>
-                )}
-
-                <div className="flex items-center p-1 bg-white/80 backdrop-blur-md border border-slate-200 shadow-sm rounded-2xl relative h-10 group/switch hover:border-primary/30 transition-all duration-300">
-                    <div 
-                        className={`absolute top-1 bottom-1 w-[calc(50%-4px)] bg-primary rounded-xl transition-all duration-300 ease-out shadow-lg shadow-primary/20 ${
-                            isChat ? 'left-[calc(50%+2px)]' : 'left-1'
-                        } ${!isSearch && !isChat ? 'opacity-0' : 'opacity-100'}`}
-                    />
-                    <button 
-                        onClick={() => navigate('/search')}
-                        className={`relative z-10 px-4 flex items-center gap-2 transition-all duration-300 ${
-                            isSearch ? 'text-white scale-105' : 'text-slate-500 hover:text-slate-700 hover:scale-105'
-                        }`}
-                    >
-                        <Search className="w-4 h-4" />
-                        <span className="text-[9px] font-black uppercase tracking-widest hidden lg:block">Docs</span>
-                    </button>
-                    <button 
-                        onClick={() => navigate('/ai-chat')}
-                        className={`relative z-10 px-4 flex items-center gap-2 transition-all duration-300 ${
-                            isChat ? 'text-white scale-105' : 'text-slate-500 hover:text-slate-700 hover:scale-105'
-                        }`}
-                    >
-                        <Brain className="w-4 h-4" />
-                        <span className="text-[9px] font-black uppercase tracking-widest hidden lg:block">Neural</span>
-                    </button>
+                    {batchDone && (
+                        <button onClick={clearBatch} className="p-1 text-slate-400 hover:text-red-500 transition-colors">
+                            <X className="w-3.5 h-3.5" />
+                        </button>
+                    )}
                 </div>
             </div>
 
-            {/* Right: User & Identity */}
-            <div className="flex items-center gap-8">
-                <div className="flex items-center gap-3">
-                    <button className="relative text-slate-400 hover:text-primary transition-all hover:scale-110 active:scale-90 group/bell p-2 bg-slate-50 rounded-xl border border-slate-100">
-                        <Bell className="w-5 h-5" />
-                        <span className="absolute top-2 right-2 w-2.5 h-2.5 bg-secondary border-2 border-white rounded-full shadow-sm" />
-                    </button>
-                    <button className="text-slate-400 hover:text-primary transition-all hover:scale-110 active:scale-90 p-2 bg-slate-50 rounded-xl border border-slate-100">
-                        <Zap className="w-5 h-5" />
-                    </button>
-                </div>
-                
-                <div className="flex items-center gap-4 pl-8 border-l border-slate-200 group/user relative h-12">
-                    <div className="text-right flex flex-col justify-center">
-                        <p className="text-xs font-black text-slate-900 leading-none group-hover/user:text-primary transition-colors uppercase tracking-tight">{user?.username || 'GUEST'}</p>
-                        <p className="text-[9px] text-slate-400 font-bold uppercase tracking-tighter mt-1">{user?.role || 'Awaiting Authorization'}</p>
-                    </div>
+            {!minimized && (
+                <div className="px-3 py-3 space-y-3">
+                    {/* Upload queue bar */}
+                    {hasUploadActivity && (
+                        <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                                <span className="text-[11px] text-slate-500">Transfer</span>
+                                <span className="text-[11px] font-mono text-primary">{uploadProgress}%</span>
+                            </div>
+                            <div className="h-1 bg-slate-200 rounded-full overflow-hidden">
+                                <div className="h-full bg-primary transition-all duration-700 rounded-full" style={{ width: `${uploadProgress}%` }} />
+                            </div>
+                            <div className="flex items-center gap-3 text-[10px] text-slate-500">
+                                <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block" />{queuePending} queued</span>
+                                <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-primary inline-block" />{queueDone} done</span>
+                                {queueFailed > 0 && <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-red-400 inline-block" />{queueFailed} failed</span>}
+                            </div>
+                        </div>
+                    )}
 
-                    <div className="w-10 h-10 rounded-xl bg-primary/5 border border-primary/20 flex items-center justify-center group-hover/user:bg-primary group-hover/user:border-primary transition-all duration-500 shadow-sm overflow-hidden relative">
-                         <User className="w-5 h-5 text-primary group-hover/user:text-white transition-all duration-500" />
-                    </div>
-
-                    {/* Popover/Dropdown Placeholder logic could go here, but for now just Logout button */}
-                    <button 
-                        onClick={logout}
-                        title="Sever Connection"
-                        className="ml-2 p-2.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-xl transition-all border border-transparent hover:border-red-100 active:scale-90 group/logout"
-                    >
-                        <LogOut className="w-4 h-4 transition-transform group-hover/logout:translate-x-0.5" />
-                    </button>
+                    {/* Batch ingestion bar */}
+                    {hasBatch && (
+                        <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-1">
+                                    <Sparkles className="w-3 h-3 text-primary" />
+                                    <span className="text-[11px] text-slate-500">Ingestion</span>
+                                </div>
+                                <span className="text-[11px] font-mono text-primary">{batchSummary.progress}%</span>
+                            </div>
+                            <div className="h-1 bg-slate-200 rounded-full overflow-hidden">
+                                <div className="h-full bg-primary transition-all duration-500 rounded-full" style={{ width: `${batchSummary.progress}%` }} />
+                            </div>
+                            <div className="flex items-center gap-3 text-[10px] text-slate-500">
+                                <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block" />{batchSummary.pending} pending</span>
+                                <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-blue-400 inline-block" />{batchSummary.processing} processing</span>
+                                <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" />{batchSummary.completed} done</span>
+                            </div>
+                        </div>
+                    )}
                 </div>
-            </div>
-        </header>
-    );
+            )}
+        </div>
+    )
 }
+
+
 
 function App() {
     const location = useLocation();
-    const isFocusMode = location.pathname === '/ai-chat';
     const isLoginPage = location.pathname === '/login';
-    const [isSidebarOpen, setIsSidebarOpen] = useState(!isFocusMode && !isLoginPage);
 
-    // Sync sidebar state when route changes
+    const [isSidebarOpen, setIsSidebarOpen] = useState(!isLoginPage);
+
     useEffect(() => {
-        setIsSidebarOpen(!isFocusMode && !isLoginPage);
-    }, [isFocusMode, isLoginPage]);
+        setIsSidebarOpen(!isLoginPage);
+    }, [isLoginPage]);
 
     if (isLoginPage) {
         return (
-            <div className="min-h-screen bg-slate-950">
+            <div className="min-h-screen bg-slate-50">
+                <Toaster position="top-right" />
                 <Routes>
                     <Route path="/login" element={<Login />} />
                     <Route path="*" element={<Navigate to="/login" replace />} />
@@ -144,33 +138,33 @@ function App() {
     }
 
     return (
-        <div className="flex min-h-screen bg-premium-gradient font-sans selection:bg-primary/20">
+        <div className="flex h-screen bg-premium-gradient overflow-hidden">
+            <Toaster position="top-right" reverseOrder={false} />
+            <UploadProgressFloat />
             <Sidebar isOpen={isSidebarOpen} />
-            
-            <main className={`flex-1 transition-all duration-500 ease-in-out ${
-                isSidebarOpen ? 'ml-64' : 'ml-0'
-            }`}>
-                <div className="max-w-[1600px] mx-auto min-h-screen flex flex-col">
-                    <Header onMenuClick={() => setIsSidebarOpen(!isSidebarOpen)} isFocusMode={isFocusMode} />
-                    <div className={isFocusMode ? 'px-0 pb-0' : 'px-12 pb-12'}>
+
+            <div className={`flex-1 flex flex-col min-h-0 transition-all duration-300 ${isSidebarOpen ? 'ml-60' : 'ml-0'}`}>
+                <Header onMenuClick={() => setIsSidebarOpen(p => !p)} />
+
+                <main className="flex-1 overflow-y-auto p-6">
+                    <ErrorBoundary>
                         <Routes>
-                            <Route path="/" element={<Dashboard />} />
-                            <Route path="/search" element={<SearchPage />} />
-                            <Route path="/upload" element={<UploadPage />} />
-                            <Route path="/preview/:id" element={<PreviewPage />} />
-                            <Route path="/cad-preview/:fileId" element={<CadPreview />} />
-                            <Route path="/help" element={<div className="p-12 text-center text-slate-500 font-bold uppercase tracking-widest">Help System Offline // Placeholder</div>} />
-                            <Route path="/admin" element={<AdminPanel />} />
-                            <Route path="/recent" element={<RecentFiles />} />
-                            <Route path="/clients" element={<ClientsPage />} />
-                            <Route path="/projects" element={<ProjectsPage />} />
-                            <Route path="/settings" element={<SettingsPage />} />
-                            <Route path="/ai-chat" element={<AIChatPage />} />
-                            <Route path="*" element={<Navigate to="/" replace />} />
+                            <Route path="/"          element={<RoleProtectedRoute><ErrorBoundary><Dashboard /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/search"    element={<RoleProtectedRoute><ErrorBoundary><SearchPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/upload"    element={<RoleProtectedRoute><ErrorBoundary><UploadPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/preview/:id"       element={<RoleProtectedRoute><ErrorBoundary><PreviewPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/cad-preview/:fileId" element={<RoleProtectedRoute><ErrorBoundary><CadPreview /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/help"      element={<RoleProtectedRoute><ErrorBoundary><HelpPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/recent"    element={<RoleProtectedRoute><ErrorBoundary><RecentFiles /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/clients"   element={<RoleProtectedRoute><ErrorBoundary><ClientsPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/projects"  element={<RoleProtectedRoute><ErrorBoundary><ProjectsPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/admin"     element={<RoleProtectedRoute allowedRoles={['admin']}><ErrorBoundary><AdminPanel /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/settings"  element={<RoleProtectedRoute allowedRoles={['admin']}><ErrorBoundary><SettingsPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="*"          element={<Navigate to="/" replace />} />
                         </Routes>
-                    </div>
-                </div>
-            </main>
+                    </ErrorBoundary>
+                </main>
+            </div>
         </div>
     );
 }

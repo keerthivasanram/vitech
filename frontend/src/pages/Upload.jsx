@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react'
+import useUploadStore from '../store/useUploadStore'
 import {
     Upload,
     File,
@@ -13,105 +14,151 @@ import {
     Hash,
     Tag,
     ChevronRight,
-    ArrowLeft,
     FileSpreadsheet,
     Database,
     Shield,
-    Users,
-    Layers,
     Cpu,
     Loader2,
     Trash2,
     Layout,
     StickyNote,
     BarChart3,
-    Clock,
     Plus,
-    ShieldCheck,
-    Image,
-    Search
+    Image
 } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
-import { getApiUrl } from '../config/apiConfig'
+import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig'
 import ModernModal from '../components/ModernModal'
 
+// Split a string into lowercase word tokens, removing extension and separators
+function tokenize(str) {
+    return str.toLowerCase().replace(/\.[^.]+$/, '').split(/[\s_\-.()\[\]]+/).filter(Boolean)
+}
+
+// Token overlap: what fraction of candidate's tokens appear in the file name tokens
+function tokenOverlap(fileNameNoExt, candidateName) {
+    const fileTokens = tokenize(fileNameNoExt)
+    const candTokens = tokenize(candidateName)
+    if (candTokens.length === 0) return 0
+    const matches = candTokens.filter(ct => fileTokens.some(ft => ft.includes(ct) || ct.includes(ft)))
+    return matches.length / candTokens.length
+}
+
+// Return best matching candidate name if overlap >= 0.5, else null
+function bestMatch(fileNameNoExt, candidates) {
+    let best = null, bestScore = 0
+    for (const name of candidates) {
+        const score = tokenOverlap(fileNameNoExt, name)
+        if (score > bestScore) { best = name; bestScore = score }
+    }
+    return bestScore >= 0.5 ? best : null
+}
+
+const averageProgress = (files) => {
+    if (files.length === 0) return 0
+    const total = files.reduce((sum, file) => sum + (Number(file.progress) || 0), 0)
+    return Math.round(total / files.length)
+}
+
+const buildQueueStatus = (files) => ({
+    pending: files.filter(file => file.queueState === 'pending').length,
+    processing: files.filter(file => file.status === 'processing').length,
+    completed: files.filter(file => file.status === 'completed').length,
+    failed: files.filter(file => file.status === 'failed').length,
+    total: files.length
+})
 
 const EnterpriseUpload = () => {
-    const navigate = useNavigate()
     const fileInputRef = useRef(null)
-    const [ingestMode, setIngestMode] = useState('standard') // 'standard' or 'bulk'
+    const [ingestMode, setIngestMode] = useState('standard')
     const [dragActive, setDragActive] = useState(false)
-    const [uploading, setUploading] = useState(false)
-    const [processedFiles, setProcessedFiles] = useState([])
-    
-    // Multi-file state for Standard Mode
+    const [submitting, setSubmitting] = useState(false)
     const [selectedFiles, setSelectedFiles] = useState([])
-    
     const [notification, setNotification] = useState({ show: false, message: '', type: 'success' })
-    
-    // Metadata state
+
+    const {
+        uploadStatuses, syncUploadStatuses, startUploadPolling,
+        batchId, batchSummary, setBatchActive, clearBatch
+    } = useUploadStore()
+
     const [metadata, setMetadata] = useState({
-        directPath: '', // For Bulk Mode
+        directPath: '',
         clientName: '',
+        year: '',
+        productName: '',
+        productSize: '',
         projectName: '',
-        department: 'Engineering',
-        author: 'System Admin',
-        docType: 'Technical Document',
-        confidentiality: 'Internal',
-        tags: '',
-        quotationNumber: ''
+        keywords: ''
     })
 
-    // AI Options
+    const authHeaders = {
+        ...NGROK_HEADERS,
+        'Authorization': `Bearer ${localStorage.getItem('auth_token')}`
+    };
+
     const [aiOptions, setAiOptions] = useState({
         processForAI: true,
-        autoMetadata: false,
         generateSummary: true,
         ocrOption: false
     })
-    
-    // Progress & Stats State
-    const [uploadProgress, setUploadProgress] = useState(0)
+
+    const [autoDetect, setAutoDetect] = useState(false)
+    const [knownClients, setKnownClients] = useState([])
+    const [knownProjects, setKnownProjects] = useState([])
+    const [fileDetections, setFileDetections] = useState({})
+
     const [bulkStats, setBulkStats] = useState(null)
-    const [queueStatus, setQueueStatus] = useState(null)
-    const [failedFilesLog, setFailedFilesLog] = useState([])
     const [showErrorLog, setShowErrorLog] = useState(false)
-    const [modal, setModal] = useState({ isOpen: false, type: 'alert', title: '', message: '', placeholder: '', confirmText: '', cancelText: '', onConfirm: () => {}, onCancel: () => {} })
+    const [modal, setModal] = useState({ isOpen: false, type: 'alert', title: '', message: '', placeholder: '', confirmText: '', cancelText: '', onConfirm: () => { }, onCancel: () => { } })
 
     const showModal = (config) => setModal({ ...config, isOpen: true });
     const closeModal = () => setModal(prev => ({ ...prev, isOpen: false }));
-    const pollingRef = useRef(null);
 
-    // [RESURRECTION LOGIC] Check for active background tasks on mount
+    const processingFiles = uploadStatuses.filter(file => file.status === 'processing')
+    const failedFiles = uploadStatuses.filter(file => file.status === 'failed')
+    const queueStatus = buildQueueStatus(uploadStatuses)
+    const failedFilesLog = failedFiles
+    const uploadProgress = processingFiles.length > 0 ? averageProgress(processingFiles) : 0
+    const uploading = submitting || processingFiles.length > 0
+
+    // Kick off global upload-status polling once on mount (store deduplicates)
     React.useEffect(() => {
-        const checkInitialStatus = async () => {
-            try {
-                const response = await fetch(getApiUrl('/api/upload/bulk-queue-status'), {
-                    headers: { 'ngrok-skip-browser-warning': '1' }
-                });
-                const data = await response.json();
-                if (data.success && (data.counts.pending > 0 || data.counts.processing > 0)) {
-                    console.log("[SYSTEM] Resuming process visibility: ", data.counts);
-                    setUploading(true);
-                    setQueueStatus(data.counts);
-                    const progress = data.counts.total > 0 
-                        ? Math.round(((data.counts.completed + data.counts.failed) / data.counts.total) * 100) 
-                        : 0;
-                    setUploadProgress(progress);
-                    startBulkPolling(); // Restart monitoring
-                }
-            } catch (err) {
-                console.error('Initial status check failed:', err);
-            }
-        };
+        startUploadPolling()
+    }, [])
 
-        checkInitialStatus();
-        return () => {
-            if (pollingRef.current) clearInterval(pollingRef.current);
-        };
-    }, []);
-    
-    // Auto-calculate stats when files are selected in Standard Mode
+    // Fetch known client and project names once on mount for auto-detection
+    React.useEffect(() => {
+        const fetchNames = async () => {
+            try {
+                const [cr, pr] = await Promise.all([
+                    fetch(getApiUrl('/api/clients'),  { headers: authHeaders }),
+                    fetch(getApiUrl('/api/projects'), { headers: authHeaders })
+                ])
+                const [cd, pd] = await Promise.all([cr.json(), pr.json()])
+                setKnownClients(Array.isArray(cd) ? cd.map(c => c.name).filter(Boolean) : [])
+                setKnownProjects(Array.isArray(pd) ? pd.map(p => p.name).filter(Boolean) : [])
+            } catch {}
+        }
+        fetchNames()
+    }, [])
+
+    // Re-run auto-detection whenever selected files or autoDetect state changes
+    React.useEffect(() => {
+        if (!autoDetect || selectedFiles.length === 0) return
+        setFileDetections(prev => {
+            const next = {}
+            for (const file of selectedFiles) {
+                const key = file.name + file.size
+                if (prev[key]) { next[key] = prev[key]; continue }
+                const nameNoExt = file.name.replace(/\.[^.]+$/, '')
+                next[key] = {
+                    client:  bestMatch(nameNoExt, knownClients)  || 'Unknown',
+                    project: bestMatch(nameNoExt, knownProjects) || 'Unknown'
+                }
+            }
+            return next
+        })
+    }, [selectedFiles, autoDetect, knownClients, knownProjects])
+
     React.useEffect(() => {
         if (ingestMode === 'standard' && selectedFiles.length > 0) {
             const stats = {}
@@ -125,23 +172,17 @@ const EnterpriseUpload = () => {
         }
     }, [selectedFiles, ingestMode])
 
-    // Fetch stats for Bulk Mode when path changes
     React.useEffect(() => {
         const timer = setTimeout(async () => {
             if (ingestMode === 'bulk' && metadata.directPath) {
                 try {
                     const response = await fetch(getApiUrl('/api/upload/bulk-stats'), {
                         method: 'POST',
-                        headers: { 
-                            'Content-Type': 'application/json',
-                            'ngrok-skip-browser-warning': '1'
-                        },
+                        headers: { ...authHeaders, 'Content-Type': 'application/json' },
                         body: JSON.stringify({ filePath: metadata.directPath })
                     })
                     const data = await response.json()
-                    if (data.success) {
-                        setBulkStats(data)
-                    }
+                    if (data.success) setBulkStats(data)
                 } catch (err) {
                     console.error('Failed to fetch bulk stats:', err)
                 }
@@ -149,35 +190,34 @@ const EnterpriseUpload = () => {
         }, 1000)
         return () => clearTimeout(timer)
     }, [metadata.directPath, ingestMode])
-    
+
     const handleDrag = (e) => {
         e.preventDefault()
         e.stopPropagation()
-        setDragActive(e.type === "dragenter" || e.type === "dragover")
+        setDragActive(e.type === 'dragenter' || e.type === 'dragover')
     }
 
-    const SUPPORTED_EXTS = ['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.txt', '.csv', '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.svg', '.dwg', '.dxf', '.step', '.stp', '.iges', '.igs', '.stl', '.obj'];
-    const filterFiles = (files) => {
-        return files.filter(f => {
-            const ext = f.name.substring(f.name.lastIndexOf('.')).toLowerCase();
-            return SUPPORTED_EXTS.includes(ext) && !f.name.startsWith('~'); // skip temporary lock files
-        });
-    }
+    const SUPPORTED_EXTS = ['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.txt', '.csv', '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.svg', '.dwg', '.dxf', '.sldprt', '.sldasm', '.slddrw', '.prt', '.asm', '.ipt', '.iam', '.catpart', '.catproduct', '.3ds', '.sat', '.fbx', '.dae', '.step', '.stp', '.iges', '.igs', '.stl', '.obj']
+
+    const filterFiles = (files) => files.filter(f => {
+        const ext = f.name.substring(f.name.lastIndexOf('.')).toLowerCase()
+        return SUPPORTED_EXTS.includes(ext) && !f.name.startsWith('~')
+    })
 
     const handleDrop = (e) => {
         e.preventDefault()
         e.stopPropagation()
         setDragActive(false)
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-            const newFiles = filterFiles(Array.from(e.dataTransfer.files));
-            if (newFiles.length > 0) setSelectedFiles(prev => [...prev, ...newFiles]);
+            const newFiles = filterFiles(Array.from(e.dataTransfer.files))
+            if (newFiles.length > 0) setSelectedFiles(prev => [...prev, ...newFiles])
         }
     }
 
     const onFileSelect = (e) => {
         if (e.target.files && e.target.files.length > 0) {
-            const newFiles = filterFiles(Array.from(e.target.files));
-            if (newFiles.length > 0) setSelectedFiles(prev => [...prev, ...newFiles]);
+            const newFiles = filterFiles(Array.from(e.target.files))
+            if (newFiles.length > 0) setSelectedFiles(prev => [...prev, ...newFiles])
         }
     }
 
@@ -192,303 +232,157 @@ const EnterpriseUpload = () => {
     }
 
     const startIngestion = async () => {
-        setUploading(true)
-        setUploadProgress(0)
+        setSubmitting(true)
         setNotification({ show: false, message: '', type: 'success' })
-        setProcessedFiles([])
-
         try {
             if (ingestMode === 'standard') {
                 if (selectedFiles.length === 0) return
-                
-                // Standard Multi-file Sequential Upload
-                const delay = ms => new Promise(res => setTimeout(res, ms));
-                let successCount = 0;
-                let failCount = 0;
+                // Generate a batchId for all files in this upload session
+                const sessionBatchId = Date.now().toString(36) + '-' + Math.random().toString(36).substr(2, 8)
+                setBatchActive(sessionBatchId, {
+                    autoDetect,
+                    clientName: autoDetect ? null : metadata.clientName,
+                    projectName: autoDetect ? null : metadata.projectName,
+                    totalSelected: selectedFiles.length
+                })
 
-                for (let i = 0; i < selectedFiles.length; i++) {
-                    // Small delay to prevent ngrok free tier rate-limiting on parallel connections
-                    if (i > 0) await delay(350);
+                let successCount = 0, failCount = 0;
+                const CONCURRENCY = 5;
+                const queue = [...selectedFiles];
 
-                    const file = selectedFiles[i]
-                    const formData = new FormData()
-                    formData.append('file', file)
-                    
-                    Object.keys(metadata).forEach(key => {
-                        formData.append(key, metadata[key])
-                    })
-
-                    try {
-                        const xhr = new XMLHttpRequest();
-                        xhr.open('POST', getApiUrl('/api/upload'), true);
-                        xhr.setRequestHeader('ngrok-skip-browser-warning', '1');
-                        
-                        xhr.upload.onprogress = (e) => {
-                            if (e.lengthComputable) {
-                                const fileProgress = (e.loaded / e.total) * 100;
-                                const overallProgress = Math.round(((i * 100) + fileProgress) / selectedFiles.length);
-                                setUploadProgress(overallProgress);
-                            }
-                        };
-
-                        const response = await new Promise((resolve, reject) => {
-                            xhr.onload = () => {
-                                try {
-                                    resolve({ ok: xhr.status >= 200 && xhr.status < 300, data: JSON.parse(xhr.responseText) });
-                                } catch(e) {
-                                    resolve({ ok: xhr.status >= 200 && xhr.status < 300, data: {} });
-                                }
-                            };
-                            xhr.onerror = () => reject(new Error('Upload failed'));
-                            xhr.send(formData);
-                        });
-
-                        const data = response.data;
-                    if (response.ok) {
-                        successCount++;
-                        setProcessedFiles(prev => [...prev, { name: file.name, status: 'queued' }])
-                    } else {
-                        failCount++;
-                        setProcessedFiles(prev => [...prev, { name: file.name, status: 'failed', error: data.error }])
+                const uploadWorker = async () => {
+                    while (queue.length > 0) {
+                        const file = queue.shift();
+                        const det = autoDetect ? (fileDetections[file.name + file.size] || { client: 'Unknown', project: 'Unknown' }) : null;
+                        const formData = new FormData();
+                        formData.append('file', file);
+                        formData.append('clientName',  autoDetect ? det.client  : metadata.clientName);
+                        formData.append('year', metadata.year);
+                        formData.append('productName', metadata.productName);
+                        formData.append('productSize', metadata.productSize);
+                        formData.append('projectName', autoDetect ? det.project : metadata.projectName);
+                        formData.append('keywords', metadata.keywords);
+                        formData.append('batchId', sessionBatchId);
+                        try {
+                            const response = await fetch(getApiUrl('/api/upload'), { method: 'POST', headers: authHeaders, body: formData });
+                            if (response.ok) { successCount++; }
+                            else { failCount++; }
+                        } catch (err) {
+                            failCount++;
+                            console.error('File Upload Error:', err);
+                        }
                     }
-                } catch (err) {
-                    failCount++;
-                    console.error('File Upload Error:', err);
-                    setProcessedFiles(prev => [...prev, { name: file.name, status: 'failed', error: 'Neural Link Loss' }])
-                }
-            }
+                };
 
-            if (successCount > 0) {
-                showModal({
-                    type: 'success',
-                    title: 'Standard Batch Queued',
-                    message: `${successCount} assets added to the background ingestion stream.`,
-                    confirmText: 'Monitor Progress',
-                    onConfirm: closeModal
-                });
-                setSelectedFiles([])
-                startBulkPolling() // Start monitoring the shared queue
-            }
+                const workers = Array(Math.min(CONCURRENCY, selectedFiles.length)).fill(null).map(() => uploadWorker());
+                await Promise.all(workers);
+                if (successCount > 0) {
+                    showModal({ type: 'success', title: 'Batch Queued', message: `${successCount} assets added to the background ingestion stream.`, confirmText: 'Monitor Progress', onConfirm: closeModal })
+                    setSelectedFiles([])
+                    await syncUploadStatuses()
+                } else if (failCount > 0) {
+                    showModal({ type: 'error', title: 'Upload Failed', message: 'None of the selected files reached the backend queue.', confirmText: 'Close', onConfirm: closeModal })
+                }
             } else {
-                // Bulk Server Side Indexing
                 if (!metadata.directPath) return
                 const response = await fetch(getApiUrl('/api/upload/process-existing'), {
                     method: 'POST',
-                    headers: { 
-                        'Content-Type': 'application/json',
-                        'ngrok-skip-browser-warning': '1'
-                    },
-                    body: JSON.stringify({
-                        filePath: metadata.directPath,
-                        ...metadata,
-                        ...aiOptions
-                    })
+                    headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ filePath: metadata.directPath, ...metadata, ...aiOptions })
                 })
                 const data = await response.json()
                 if (response.ok) {
-                    if (data.mode === 'bulk') {
-                        setProcessedFiles([{ 
-                            name: metadata.directPath, 
-                            status: 'success', 
-                            message: `Bulk Ingest Protocol Active: ${data.addedFiles} files identified and queued.` 
-                        }])
-                        showModal({
-                            type: 'success',
-                            title: 'Bulk Protocol Initialized',
-                            message: `Source folder mapped. ${data.addedFiles} assets queued for neural indexing.`,
-                            confirmText: 'Monitor Progress',
-                            showCancel: false,
-                            onConfirm: closeModal
-                        });
-                        
-                        // Start Polling for Bulk Progress
-                        startBulkPolling()
-                    } else {
-                        setProcessedFiles([{ name: metadata.directPath, status: 'success', chunks: 1 }])
-                        showModal({
-                            type: 'success',
-                            title: 'Asset Indexed',
-                            message: 'Direct server asset successfully mapped to the registry.',
-                            confirmText: 'Acknowledge',
-                            showCancel: false,
-                            onConfirm: closeModal
-                        });
-                        setUploadProgress(100)
-                    }
+                    // Capture batchId returned by folder scan for batch-level progress tracking
+                    if (data.batchId) setBatchActive(data.batchId, {
+                        autoDetect: false,
+                        clientName: metadata.clientName,
+                        projectName: metadata.projectName,
+                        totalSelected: data.addedFiles || data.count || 0
+                    })
+                    showModal({ type: 'success', title: data.mode === 'bulk' ? 'Bulk Index Initialized' : 'Asset Indexed', message: data.mode === 'bulk' ? `${data.addedFiles || data.count} assets queued for indexing.` : 'File successfully mapped to the registry.', confirmText: 'OK', showCancel: false, onConfirm: closeModal })
+                    await syncUploadStatuses()
                 } else {
-                    setProcessedFiles([{ name: metadata.directPath, status: 'failed', error: data.error }])
-                    showModal({
-                        type: 'error',
-                        title: 'Mapping Failure',
-                        message: data.error || 'Server reachability failure.',
-                        confirmText: 'Close',
-                        onConfirm: closeModal
-                    });
+                    showModal({ type: 'error', title: 'Mapping Failure', message: data.error || 'Server reachability failure.', confirmText: 'Close', onConfirm: closeModal })
                 }
             }
         } catch (err) {
             console.error('Ingestion error:', err)
-            showModal({
-                type: 'error',
-                title: 'Neural Link Loss',
-                message: 'Unexpected communication failure with the ingestion endpoint.',
-                confirmText: 'Retry Connection',
-                onConfirm: closeModal
-            });
+            showModal({ type: 'error', title: 'Connection Error', message: 'Unexpected failure connecting to the ingestion endpoint.', confirmText: 'Close', onConfirm: closeModal })
         } finally {
-            if (ingestMode === 'standard') setUploading(false)
+            setSubmitting(false)
         }
     }
 
-    const executeUpload = async () => {
-        if (!bulkStats) return;
-
-        let fileSummary = `Neural Scanner identified ${bulkStats.totalFiles} assets for ingestion:\n`;
-        for (const [ext, count] of Object.entries(bulkStats.counts)) {
-            fileSummary += `• ${count} × ${ext.toUpperCase()}\n`;
-        }
-
-        showModal({
-            type: 'confirm',
-            title: 'Confirm Ingestion Batch',
-            message: `${fileSummary}\nInitialize secure ingestion protocol for this batch?`,
-            confirmText: 'Start Ingestion',
-            onCancel: closeModal,
-            onConfirm: () => {
-                closeModal();
-                startIngestion();
-            }
-        });
+    const executeUpload = () => {
+        if (!bulkStats) return
+        startIngestion()
     }
-
-    const startBulkPolling = (client = metadata.clientName, project = metadata.projectName) => {
-        if (pollingRef.current) clearInterval(pollingRef.current);
-        
-        pollingRef.current = setInterval(async () => {
-            try {
-                // Use provided filters or fallback to global status
-                const url = (client || project) 
-                    ? getApiUrl(`/api/upload/bulk-queue-status?client=${client}&project=${project}`)
-                    : getApiUrl('/api/upload/bulk-queue-status');
-
-                const response = await fetch(url, {
-                    headers: { 'ngrok-skip-browser-warning': '1' }
-                });
-                const data = await response.json();
-                if (data.success) {
-                    setQueueStatus(data.counts);
-                    setFailedFilesLog(data.failedFiles || []);
-                    const progress = data.counts.total > 0 
-                        ? Math.round(((data.counts.completed + data.counts.failed) / data.counts.total) * 100) 
-                        : 0;
-                    setUploadProgress(progress);
-                    
-                    if (progress >= 100 || (data.counts.pending === 0 && data.counts.processing === 0)) {
-                        clearInterval(pollingRef.current);
-                        pollingRef.current = null;
-                        setUploading(false);
-                    }
-                }
-            } catch (err) {
-                console.error('Polling error:', err);
-                clearInterval(pollingRef.current);
-                pollingRef.current = null;
-                setUploading(false);
-            }
-        }, 3000);
-    };
 
     const getFileIcon = (ext) => {
         ext = ext.toLowerCase()
-        if (['xlsx', 'xls', 'csv'].includes(ext)) return <FileSpreadsheet className="w-5 h-5 text-emerald-500" />
-        if (ext === 'pdf') return <File className="w-5 h-5 text-red-500" />
-        if (['doc', 'docx'].includes(ext)) return <File className="w-5 h-5 text-blue-500" />
-        if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg', 'tiff', 'tif'].includes(ext)) return <Image className="w-5 h-5 text-purple-500" />
-        if (['dwg', 'dxf', 'step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(ext)) return <Cpu className="w-5 h-5 text-orange-500" />
-        return <File className="w-5 h-5 text-slate-400" />
+        if (['xlsx', 'xls', 'csv'].includes(ext)) return <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+        if (ext === 'pdf') return <File className="w-4 h-4 text-red-400" />
+        if (['doc', 'docx'].includes(ext)) return <File className="w-4 h-4 text-blue-400" />
+        if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg', 'tiff', 'tif'].includes(ext)) return <Image className="w-4 h-4 text-purple-400" />
+        if (['dwg', 'dxf', 'sldprt', 'sldasm', 'slddrw', 'prt', 'asm', 'ipt', 'iam', 'catpart', 'catproduct', '3ds', 'sat', 'fbx', 'dae', 'step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(ext)) return <Cpu className="w-4 h-4 text-orange-400" />
+        return <File className="w-4 h-4 text-slate-400" />
     }
 
+    const inputCls = 'w-full bg-white border border-slate-200 rounded-lg px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/40 transition-all'
+
     return (
-        <div className="max-w-7xl mx-auto py-12 px-6 animate-page-in relative">
+        <div className="max-w-6xl mx-auto space-y-6 animate-page-in">
             <ModernModal {...modal} onCancel={modal.onCancel || closeModal} />
-            {/* Notification HUD */}
+
+            {/* Notification */}
             {notification.show && (
-                <div className={`fixed top-12 left-1/2 -translate-x-1/2 z-[100] w-full max-w-xl animate-scale-in`}>
-                   <div className={`p-5 rounded-[2rem] border shadow-2xl flex items-center justify-between ${
-                       notification.type === 'success' 
-                       ? 'bg-emerald-50 border-emerald-100 text-emerald-900' 
-                       : 'bg-red-50 border-red-100 text-red-900'
-                   }`}>
-                       <div className="flex items-center gap-4">
-                           <div className={`w-10 h-10 flex items-center justify-center rounded-2xl ${
-                               notification.type === 'success' ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-600'
-                           }`}>
-                               {notification.type === 'success' ? <CheckCircle className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
-                           </div>
-                           <p className="text-[11px] font-black uppercase tracking-tight">{notification.message}</p>
-                       </div>
-                       <button 
-                           onClick={() => setNotification(prev => ({ ...prev, show: false }))}
-                           className="w-10 h-10 flex items-center justify-center rounded-2xl hover:bg-black/5 transition-all"
-                       >
-                           <X className="w-4 h-4" />
-                       </button>
-                   </div>
+                <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] w-full max-w-md px-4">
+                    <div className={`p-4 rounded-xl border shadow-lg flex items-center justify-between ${notification.type === 'success' ? 'bg-green-50 border-green-200 text-green-700' : 'bg-red-50 border-red-200 text-red-600'}`}>
+                        <div className="flex items-center gap-3">
+                            {notification.type === 'success' ? <CheckCircle className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+                            <p className="text-sm">{notification.message}</p>
+                        </div>
+                        <button onClick={() => setNotification(p => ({ ...p, show: false }))} className="p-1 hover:bg-black/5 rounded-lg transition-colors">
+                            <X className="w-4 h-4" />
+                        </button>
+                    </div>
                 </div>
             )}
 
-            {/* Header Area */}
-            <div className="flex items-center justify-between mb-12">
+            {/* Page header */}
+            <div className="flex items-center justify-between">
                 <div>
-                    <div className="flex items-center gap-2 mb-3">
-                        <div className="w-8 h-8 bg-primary/20 flex items-center justify-center rounded-lg border border-primary/30">
-                            <Layers className="w-4 h-4 text-primary" />
-                        </div>
-                        <span className="text-[10px] font-black text-primary uppercase tracking-[0.4em]">Inbound Ingestion Engine</span>
-                    </div>
-                    <h1 className="text-5xl font-black text-slate-900 tracking-tighter mb-4">Enterprise Container Registry</h1>
-                    <p className="text-slate-500 text-sm max-w-2xl font-medium uppercase tracking-tight leading-relaxed italic">Coordinate high-volume document ingestion into specialized client containers with automated neural indexing.</p>
+                    <h1 className="text-xl font-semibold text-slate-900">Upload</h1>
+                    <p className="text-sm text-slate-500 mt-0.5">Ingest documents and assets into the knowledge base</p>
                 </div>
-                <button 
-                    onClick={() => navigate('/admin')}
-                    className="group px-8 py-4 bg-white border border-slate-200 hover:bg-slate-50 hover:border-slate-300 text-[10px] font-black text-slate-600 hover:text-slate-900 shadow-sm uppercase tracking-widest transition-all rounded-button flex items-center gap-3"
-                >
-                    <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" /> Back to Console
-                </button>
             </div>
 
-            {/* Ingestion Mode Toggle */}
-            <div className="flex items-center gap-4 mb-10 p-1.5 bg-slate-100/50 border border-slate-200 rounded-3xl w-fit">
-                <button 
-                    onClick={() => setIngestMode('standard')}
-                    className={`flex items-center gap-3 px-8 py-3.5 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all ${
-                        ingestMode === 'standard' 
-                        ? 'bg-primary text-white shadow-lg shadow-primary/20' 
-                        : 'text-slate-500 hover:bg-white hover:text-slate-900'
-                    }`}
-                >
-                    <Upload className="w-4 h-4" /> Standard Upload
-                </button>
-                <button 
-                    onClick={() => setIngestMode('bulk')}
-                    className={`flex items-center gap-3 px-8 py-3.5 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all ${
-                        ingestMode === 'bulk' 
-                        ? 'bg-primary text-white shadow-lg shadow-primary/20' 
-                        : 'text-slate-500 hover:bg-white hover:text-slate-900'
-                    }`}
-                >
-                    <Database className="w-4 h-4" /> Bulk Server Index
-                </button>
+            {/* Mode toggle */}
+            <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg w-fit shadow-sm">
+                {[
+                    { id: 'standard', label: 'Standard Upload', icon: Upload },
+                    // { id: 'bulk', label: 'Bulk Server Index', icon: Database } // Temporarily hidden for testing
+                ].map(({ id, label, icon: Icon }) => (
+                    <button
+                        key={id}
+                        onClick={() => setIngestMode(id)}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${ingestMode === id ? 'bg-primary/10 text-primary' : 'text-slate-500 hover:text-slate-900'}`}
+                    >
+                        <Icon className="w-4 h-4" /> {label}
+                    </button>
+                ))}
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12">
-                {/* Left Side: File Ingestion */}
-                <div className="lg:col-span-12 xl:col-span-7 space-y-8">
-                    {ingestMode === 'standard' ? (
-                        <div 
-                            className={`premium-card p-12 bg-white border-2 border-dashed transition-all duration-300 relative group min-h-[400px] flex flex-col items-center justify-center rounded-[3rem] ${
-                                dragActive ? 'border-primary bg-primary/5 scale-[0.99] shadow-inner' : 'border-slate-200 hover:border-primary/40'
-                            } ${selectedFiles.length > 0 ? 'border-primary/60' : ''}`}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Left: File ingestion */}
+                <div className="lg:col-span-7 space-y-4">
+
+                    {/* Drop zone — standard mode */}
+                    {ingestMode === 'standard' && (
+                        <div
+                            className={`bg-slate-50 border-2 border-dashed rounded-xl transition-all duration-200 min-h-[320px] flex flex-col items-center justify-center p-8 ${
+                                dragActive ? 'border-primary/60 bg-primary/5' : selectedFiles.length > 0 ? 'border-primary/30' : 'border-slate-200 hover:border-slate-300'
+                            }`}
                             onDragEnter={handleDrag}
                             onDragLeave={handleDrag}
                             onDragOver={handleDrag}
@@ -496,379 +390,391 @@ const EnterpriseUpload = () => {
                         >
                             {selectedFiles.length === 0 ? (
                                 <>
-                                    <div className="w-20 h-20 bg-slate-50 flex items-center justify-center rounded-[2.5rem] border border-slate-100 mb-8 group-hover:scale-110 group-hover:bg-primary/5 transition-all shadow-sm">
-                                        <FileUp className="w-8 h-8 text-slate-400 group-hover:text-primary" />
+                                    <div className="w-16 h-16 bg-white flex items-center justify-center rounded-xl border border-slate-200 mb-5 shadow-sm">
+                                        <FileUp className="w-7 h-7 text-primary" />
                                     </div>
-                                    <h3 className="text-xl font-black text-slate-800 uppercase tracking-tighter mb-2">Drop local documents here</h3>
-                                    <p className="text-[10px] text-slate-500 font-black uppercase tracking-widest mb-8">PDF, DOCX, PPTX, XLSX, TXT, CAD, IMAGES (MAX 100MB)</p>
-                                    <div className="flex flex-col sm:flex-row items-center gap-4">
-                                        <button 
+                                    <h3 className="text-sm font-semibold text-slate-900 mb-1">Drop files here</h3>
+                                    <p className="text-xs text-slate-400 mb-6">PDF, DOCX, XLSX, TXT, CAD, Images — up to 5 GB per file</p>
+                                    <div className="flex items-center gap-3">
+                                        <button
                                             onClick={() => fileInputRef.current.click()}
-                                            className="px-10 py-4 bg-slate-900 text-white text-[10px] font-black uppercase tracking-[0.2em] rounded-2xl hover:bg-primary transition-all shadow-lg"
+                                            className="flex items-center gap-2 px-4 py-2 bg-primary hover:bg-primary-hover text-white text-sm font-medium rounded-lg transition-colors"
                                         >
-                                            Select Files
+                                            <Plus className="w-4 h-4" /> Select Files
                                         </button>
-                                        <button 
+                                        <button
                                             onClick={() => document.getElementById('folderInput').click()}
-                                            className="px-10 py-4 bg-white border border-slate-200 text-slate-700 text-[10px] font-black uppercase tracking-[0.2em] rounded-2xl hover:bg-slate-50 hover:border-slate-300 transition-all shadow-sm"
+                                            className="px-4 py-2 bg-white border border-slate-200 text-slate-600 hover:text-slate-900 text-sm font-medium rounded-lg transition-colors"
                                         >
                                             Select Folder
                                         </button>
                                     </div>
-                                    <input 
-                                        type="file" 
-                                        ref={fileInputRef} 
-                                        onChange={onFileSelect} 
-                                        multiple
-                                        accept=".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.txt,.csv,.jpg,.jpeg,.png,.gif,.bmp,.webp,.tiff,.tif,.svg,.dwg,.dxf,.step,.stp,.iges,.igs,.stl,.obj"
-                                        className="hidden" 
-                                    />
-                                    <input 
-                                        id="folderInput"
-                                        type="file" 
-                                        onChange={onFileSelect} 
-                                        webkitdirectory="true"
-                                        directory="true"
-                                        multiple
-                                        className="hidden" 
-                                    />
+                                    <input type="file" ref={fileInputRef} onChange={onFileSelect} multiple accept=".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.txt,.csv,.jpg,.jpeg,.png,.gif,.bmp,.webp,.tiff,.tif,.svg,.dwg,.dxf,.sldprt,.sldasm,.slddrw,.prt,.asm,.ipt,.iam,.catpart,.catproduct,.3ds,.sat,.fbx,.dae,.step,.stp,.iges,.igs,.stl,.obj" className="hidden" />
+                                    <input id="folderInput" type="file" onChange={onFileSelect} webkitdirectory="true" directory="true" multiple className="hidden" />
                                 </>
                             ) : (
-                                <div className="text-center animate-scale-in w-full max-w-md">
-                                    <div className="w-24 h-24 bg-primary/10 flex items-center justify-center rounded-[3rem] border-2 border-primary/20 mx-auto mb-8 shadow-sm">
-                                        <CheckCircle className="w-10 h-10 text-primary" />
+                                <div className="w-full">
+                                    <div className="flex items-center justify-between mb-4">
+                                        <div className="flex items-center gap-2">
+                                            <CheckCircle className="w-4 h-4 text-primary" />
+                                            <span className="text-sm font-medium text-slate-900">{selectedFiles.length} files selected</span>
+                                        </div>
+                                        <button onClick={() => setSelectedFiles([])} className="flex items-center gap-1.5 text-xs text-red-500 hover:text-red-600 transition-colors">
+                                            <Trash2 className="w-3.5 h-3.5" /> Clear all
+                                        </button>
                                     </div>
-                                    <h3 className="text-3xl font-black text-slate-900 uppercase tracking-tighter mb-2">{selectedFiles.length} Files Selected</h3>
-                                    <p className="text-[10px] text-primary font-black uppercase tracking-widest mb-8">Linked & Ready for Batch Ingestion</p>
-                                    
-                                    <div className="max-h-32 overflow-y-auto mb-8 pr-2 custom-scrollbar">
-                                        {selectedFiles.map((file, idx) => (
-                                            <div key={idx} className="flex items-center justify-between p-3 bg-slate-50 rounded-xl mb-2 border border-slate-100">
-                                                <span className="text-[10px] font-bold text-slate-700 truncate max-w-[200px]">{file.name}</span>
-                                                <span className="text-[9px] text-slate-400 uppercase">{(file.size / 1024).toFixed(0)} KB</span>
+                                    <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                                        {selectedFiles.map((file, idx) => {
+                                            const det = autoDetect ? fileDetections[file.name + file.size] : null
+                                            return (
+                                            <div key={idx} className="flex items-center gap-2 px-3 py-2 bg-slate-50 border border-slate-100 rounded-lg">
+                                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                                    {getFileIcon(file.name.split('.').pop())}
+                                                    <span className="text-xs text-slate-700 truncate">{file.name}</span>
+                                                </div>
+                                                {det && (
+                                                    <div className="flex items-center gap-1 shrink-0">
+                                                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${det.client !== 'Unknown' ? 'bg-blue-50 text-blue-600 border-blue-200' : 'bg-slate-100 text-slate-400 border-slate-200'}`}>
+                                                            {det.client}
+                                                        </span>
+                                                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${det.project !== 'Unknown' ? 'bg-emerald-50 text-emerald-600 border-emerald-200' : 'bg-slate-100 text-slate-400 border-slate-200'}`}>
+                                                            {det.project}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                                <span className="text-xs text-slate-400 shrink-0">{(file.size / 1024).toFixed(0)} KB</span>
                                             </div>
-                                        ))}
+                                            )
+                                        })}
                                     </div>
-
-                                    <button 
-                                        onClick={() => setSelectedFiles([])}
-                                        className="flex items-center gap-2 mx-auto text-[9px] font-black text-red-500 uppercase tracking-widest hover:text-red-700 transition-colors"
-                                    >
-                                        <Trash2 className="w-3.5 h-3.5" /> Purge Selection
+                                    <button onClick={() => fileInputRef.current.click()} className="mt-3 flex items-center gap-1.5 text-xs text-primary hover:text-primary-hover transition-colors">
+                                        <Plus className="w-3.5 h-3.5" /> Add more files
                                     </button>
+                                    <input type="file" ref={fileInputRef} onChange={onFileSelect} multiple accept=".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.txt,.csv,.jpg,.jpeg,.png,.gif,.bmp,.webp,.tiff,.tif,.svg,.dwg,.dxf,.sldprt,.sldasm,.slddrw,.prt,.asm,.ipt,.iam,.catpart,.catproduct,.3ds,.sat,.fbx,.dae,.step,.stp,.iges,.igs,.stl,.obj" className="hidden" />
                                 </div>
                             )}
                         </div>
-                    ) : ingestMode === 'bulk' && (
-                        <div className="premium-card p-12 bg-white border border-slate-200 shadow-sm relative overflow-hidden rounded-[3rem] animate-scale-in">
-                            <div className="absolute top-0 right-0 w-64 h-64 bg-primary/5 -mr-32 -mt-32 rounded-full pointer-events-none" />
-                            
-                            <div className="flex items-center gap-6 mb-10 pb-10 border-b border-slate-100">
-                                <div className="w-16 h-16 bg-primary/10 flex items-center justify-center border border-primary/20 rounded-2xl shadow-sm">
-                                    <Database className="w-8 h-8 text-primary" />
+                    )}
+
+                    {/* Bulk server index mode */}
+                    {ingestMode === 'bulk' && (
+                        <div className="premium-card p-6 space-y-5">
+                            <div className="flex items-center gap-3">
+                                <div className="w-9 h-9 bg-primary/10 border border-primary/20 rounded-lg flex items-center justify-center">
+                                    <Database className="w-4 h-4 text-primary" />
                                 </div>
-                                <div className="flex-1">
-                                    <h2 className="text-3xl font-black text-slate-800 uppercase tracking-tighter leading-none mb-2">Direct Mapping</h2>
-                                    <p className="text-[10px] text-slate-500 font-black uppercase tracking-widest">Connect server-side disk arrays to neural registry.</p>
+                                <div>
+                                    <h3 className="text-sm font-semibold text-slate-900">Direct Server Mapping</h3>
+                                    <p className="text-xs text-slate-500">Link server-side folders directly to the index</p>
                                 </div>
                             </div>
 
-                            <div className="space-y-6 relative z-10">
-                                <div className="p-6 bg-amber-50 border border-amber-100 rounded-3xl flex items-start gap-4">
-                                    <div className="w-10 h-10 bg-amber-100 flex items-center justify-center rounded-xl text-amber-600 flex-shrink-0">
-                                        <AlertCircle className="w-5 h-5" />
-                                    </div>
-                                    <div>
-                                        <p className="text-[11px] font-black text-amber-900 uppercase tracking-tight mb-1">Architecture Warning: Neural Node Access Required</p>
-                                        <p className="text-[10px] text-amber-700/80 font-bold uppercase tracking-widest leading-relaxed">
-                                            {window.location.hostname !== 'localhost' 
-                                                ? "You are connected via a remote node (Ngrok). The path below must be a folder valid on the SERVER'S disk, NOT your local computer's drive."
-                                                : "Input a folder path from this machine's directory structure to scan for documentation."}
-                                        </p>
-                                    </div>
-                                </div>
+                            <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-3">
+                                <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                                <p className="text-xs text-amber-700 leading-relaxed">
+                                    {window.location.hostname !== 'localhost'
+                                        ? "Connected via remote node. The path must be valid on the SERVER's disk, not your local machine."
+                                        : 'Input a folder path from this machine to scan for documents.'}
+                                </p>
+                            </div>
 
-                                <div className="space-y-3">
-                                    <label className="text-[9px] font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-2 px-1">
-                                        <HardDrive className="w-3 h-3 text-primary" /> 
-                                        Server Root / Folder URI
-                                    </label>
-                                    <input 
-                                        type="text"
-                                        name="directPath"
-                                        value={metadata.directPath}
-                                        onChange={handleMetaChange}
-                                        autoFocus
-                                        className="w-full bg-slate-50 border border-slate-200 p-6 text-sm text-slate-900 rounded-[2rem] focus:border-primary/50 focus:ring-4 focus:ring-primary/10 outline-none shadow-inner font-mono transition-all placeholder:text-slate-400"
-                                        placeholder={window.location.hostname !== 'localhost' ? "Ex: C:/Data/Files (on Server Machine)" : "Ex: D:/user1/Desktop/Documents"}
-                                    />
-                                    <p className="text-[10px] text-slate-600 font-bold leading-relaxed uppercase tracking-tighter italic px-2">
-                                        Direct indexing bypasses the web stream to link files directly from the server's drive. Ideal for multi-gigabyte repositories where source location must be preserved.
-                                    </p>
-                                </div>
+                            <div className="space-y-2">
+                                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                                    <HardDrive className="w-3.5 h-3.5" /> Server folder path
+                                </label>
+                                <input
+                                    type="text"
+                                    name="directPath"
+                                    value={metadata.directPath}
+                                    onChange={handleMetaChange}
+                                    autoFocus
+                                    className={`${inputCls} font-mono`}
+                                    placeholder={window.location.hostname !== 'localhost' ? 'e.g. C:/Data/Files (on server)' : 'e.g. D:/Documents/Projects'}
+                                />
+                                <p className="text-xs text-slate-500 leading-relaxed">
+                                    Direct indexing links files from the server's drive. Ideal for large repositories where the source path must be preserved.
+                                </p>
                             </div>
                         </div>
                     )}
 
-                    {/* Primary Actions & Status (RELOCATED TO LEFT) */}
-                    <div className="space-y-6 pt-4 border-t border-slate-100">
-                        {uploading && (
-                            <div className="space-y-3 animate-scale-in">
-                                <div className="flex items-center justify-between px-2">
-                                    <div className="flex items-center gap-2">
-                                        <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />
-                                        <span className="text-[10px] font-black text-slate-600 uppercase tracking-widest italic animate-pulse">
-                                            {ingestMode === 'standard' ? 'Streaming Assets...' : 'Neural Indexing In Progress...'}
-                                        </span>
-                                    </div>
-                                    <span className="text-[10px] font-bold text-primary font-mono">{uploadProgress}%</span>
+                    {/* Progress bar */}
+                    {uploading && (
+                        <div className="premium-card p-4 space-y-3">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                    <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />
+                                    <span className="text-xs text-slate-500">{ingestMode === 'standard' ? 'Uploading assets…' : 'Indexing in progress…'}</span>
                                 </div>
-                                <div className="h-4 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
-                                    <div 
-                                        className="h-full bg-primary transition-all duration-700 ease-out relative"
-                                        style={{ width: `${uploadProgress}%` }}
-                                    >
-                                        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/30 to-transparent animate-shimmer" />
-                                    </div>
-                                </div>
-                                {queueStatus && (
-                                    <div className="flex items-center justify-center gap-6 mt-2">
-                                        <div className="flex items-center gap-1.5">
-                                            <div className="w-1.5 h-1.5 bg-amber-400 rounded-full" />
-                                            <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">{queueStatus.pending + queueStatus.processing} Queueing</span>
-                                        </div>
-                                        <div className="flex items-center gap-1.5">
-                                            <div className="w-1.5 h-1.5 bg-emerald-500 rounded-full" />
-                                            <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">{queueStatus.completed} Ready</span>
-                                        </div>
-                                        <div className="flex items-center gap-1.5">
-                                            <div className="w-1.5 h-1.5 bg-red-500 rounded-full" />
-                                            <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">{queueStatus.failed} Rejected</span>
-                                        </div>
-                                    </div>
-                                )}
+                                <span className="text-xs font-medium text-primary font-mono">{uploadProgress}%</span>
                             </div>
-                        )}
-
-                        <div className="space-y-4 pt-2">
-                            <button 
-                                onClick={executeUpload}
-                                disabled={uploading || (ingestMode === 'standard' ? selectedFiles.length === 0 : !metadata.directPath)}
-                                className={`w-full py-7 font-black text-[11px] uppercase tracking-[0.4em] transition-all flex items-center justify-center gap-4 rounded-3xl shadow-xl ${
-                                    (!uploading && (ingestMode === 'standard' ? selectedFiles.length > 0 : metadata.directPath))
-                                    ? 'bg-primary text-white hover:bg-primary-hover shadow-primary/30 hover:-translate-y-1 scale-[1.01]'
-                                    : 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed shadow-none'
-                                }`}
-                            >
-                                {uploading ? (
-                                    <>
-                                        <Loader2 className="w-6 h-6 animate-spin" /> {uploadProgress < 100 ? `${uploadProgress}% Committing...` : 'Finalizing Registry...'}
-                                    </>
-                                ) : (
-                                    <>
-                                        <CheckCircle className="w-6 h-6" /> Execute Secure Ingest
-                                    </>
-                                )}
-                            </button>
-                            <p className="text-[9px] text-center text-slate-500 font-bold uppercase tracking-[0.2em]">Priority Secure Node Ingestion Active</p>
+                            <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                <div className="h-full bg-primary transition-all duration-700" style={{ width: `${uploadProgress}%` }} />
+                            </div>
+                            {queueStatus.total > 0 && (
+                                <div className="flex items-center gap-5">
+                                    <span className="flex items-center gap-1.5 text-[11px] text-slate-500"><span className="w-1.5 h-1.5 rounded-full bg-amber-400" />{queueStatus.pending + queueStatus.processing} queued</span>
+                                    <span className="flex items-center gap-1.5 text-[11px] text-slate-500"><span className="w-1.5 h-1.5 rounded-full bg-primary" />{queueStatus.completed} done</span>
+                                    <span className="flex items-center gap-1.5 text-[11px] text-slate-500"><span className="w-1.5 h-1.5 rounded-full bg-red-400" />{queueStatus.failed} failed</span>
+                                </div>
+                            )}
                         </div>
-                    </div>
+                    )}
 
-
-                    {/* Detail Stats HUD (Post-Action) */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {bulkStats && (
-                            <div className="p-6 bg-slate-50 border border-slate-100 rounded-3xl h-full">
-                                <div className="flex items-center justify-between mb-4">
-                                    <div className="flex items-center gap-2">
-                                        <BarChart3 className="w-4 h-4 text-primary" />
-                                        <span className="text-[10px] font-black text-slate-800 uppercase tracking-widest">Distribution</span>
-                                    </div>
-                                    <span className="text-[10px] font-black text-primary px-2 py-1 bg-white rounded-lg border border-primary/20">{bulkStats.totalFiles} Units</span>
+                    {/* Ingestion Status — overall batch progress */}
+                    {batchSummary && batchSummary.total > 0 && (
+                        <div className="premium-card p-4 space-y-3">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                    <Sparkles className="w-3.5 h-3.5 text-primary" />
+                                    <span className="text-xs font-semibold text-slate-700">Ingestion Status</span>
                                 </div>
-                                <div className="flex flex-wrap gap-2">
-                                    {Object.entries(bulkStats.counts).map(([ext, count]) => (
-                                        <div key={ext} className="px-3 py-1.5 bg-white border border-slate-100 rounded-xl text-[9px] font-bold text-slate-700 uppercase flex items-center gap-2">
-                                            {getFileIcon(ext)} {ext}: {count}
-                                        </div>
-                                    ))}
+                                <div className="flex items-center gap-3">
+                                    <span className="text-xs font-bold text-primary">{batchSummary.progress}%</span>
+                                    <button
+                                        onClick={() => { clearBatch(); syncUploadStatuses() }}
+                                        className="text-slate-400 hover:text-red-500 transition-colors"
+                                    >
+                                        <X className="w-3.5 h-3.5" />
+                                    </button>
                                 </div>
                             </div>
-                        )}
-
-                        {queueStatus && queueStatus.failed > 0 && (
-                            <div 
-                                onClick={() => setShowErrorLog(!showErrorLog)}
-                                className={`p-6 bg-white border border-red-100 rounded-3xl cursor-pointer hover:shadow-md transition-all h-full flex flex-col justify-between ${showErrorLog ? 'ring-2 ring-red-100' : ''}`}
-                            >
-                                <div className="flex items-center justify-between">
-                                    <div className="flex items-center gap-2">
-                                        <AlertCircle className="w-4 h-4 text-red-500" />
-                                        <span className="text-[10px] font-black text-red-900 uppercase">Anomalies</span>
-                                    </div>
-                                    <span className="text-xl font-black text-red-600">{queueStatus.failed}</span>
-                                </div>
-                                <p className="text-[9px] font-bold text-slate-400 uppercase tracking-tighter mt-4 flex items-center justify-between">
-                                    {showErrorLog ? 'Hide detailed audit' : 'Click to analyze failures'}
-                                    <ChevronRight className={`w-3 h-3 ${showErrorLog ? 'rotate-90' : ''}`} />
-                                </p>
+                            <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                <div className="h-full bg-primary rounded-full transition-all duration-500" style={{ width: `${batchSummary.progress}%` }} />
                             </div>
-                        )}
-                    </div>
+                            <div className="flex items-center gap-5">
+                                <span className="flex items-center gap-1.5 text-[11px] text-slate-500"><span className="w-1.5 h-1.5 rounded-full bg-amber-400" />{batchSummary.pending} pending</span>
+                                <span className="flex items-center gap-1.5 text-[11px] text-slate-500"><span className="w-1.5 h-1.5 rounded-full bg-blue-400" />{batchSummary.processing} processing</span>
+                                <span className="flex items-center gap-1.5 text-[11px] text-slate-500"><span className="w-1.5 h-1.5 rounded-full bg-primary" />{batchSummary.completed} done</span>
+                                <span className="flex items-center gap-1.5 text-[11px] text-slate-500"><span className="w-1.5 h-1.5 rounded-full bg-red-400" />{batchSummary.failed} failed</span>
+                            </div>
+                            {batchSummary.failedFiles?.length > 0 && (
+                                <details className="border border-red-100 rounded-lg overflow-hidden">
+                                    <summary className="px-3 py-2 text-[11px] text-red-600 font-medium cursor-pointer bg-red-50 hover:bg-red-100 transition-colors flex items-center gap-1.5">
+                                        <AlertCircle className="w-3 h-3" />
+                                        {batchSummary.failedFiles.length} file{batchSummary.failedFiles.length > 1 ? 's' : ''} failed
+                                    </summary>
+                                    <ul className="divide-y divide-slate-100 max-h-36 overflow-y-auto">
+                                        {batchSummary.failedFiles.map((f, i) => (
+                                            <li key={i} className="px-3 py-2">
+                                                <p className="text-[11px] text-slate-700 font-medium truncate">{f.name}</p>
+                                                {f.error && <p className="text-[10px] text-red-500 mt-0.5 truncate">{f.error}</p>}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </details>
+                            )}
+                            {batchSummary.pending === 0 && batchSummary.processing === 0 && (
+                                <div className="flex items-center gap-1.5 text-[11px] text-emerald-600">
+                                    <CheckCircle className="w-3 h-3" /> All files processed
+                                </div>
+                            )}
+                        </div>
+                    )}
 
-                    {showErrorLog && failedFilesLog.length > 0 && (
-                        <div className="p-6 bg-red-50/30 border border-red-100 rounded-3xl animate-scale-in">
-                            <h4 className="text-[10px] font-black text-red-900 uppercase mb-4 tracking-widest">Critical Rejection Log</h4>
-                            <div className="space-y-2 max-h-40 overflow-y-auto pr-2 custom-scrollbar">
-                                {failedFilesLog.map((f, i) => (
-                                    <div key={i} className="p-3 bg-white border border-red-50 rounded-xl">
-                                        <span className="text-[10px] font-black text-slate-800 uppercase block truncate">{f.name}</span>
-                                        <p className="text-[9px] font-bold text-slate-500 italic uppercase truncate">{f.error || 'System rejection.'}</p>
+                    {/* Submit button */}
+                    <button
+                        onClick={executeUpload}
+                        disabled={submitting || (ingestMode === 'standard' ? selectedFiles.length === 0 : !metadata.directPath)}
+                        className={`w-full py-3 flex items-center justify-center gap-2 text-sm font-medium rounded-lg transition-all ${
+                            (!submitting && (ingestMode === 'standard' ? selectedFiles.length > 0 : metadata.directPath))
+                                ? 'bg-primary hover:bg-primary-hover text-white'
+                                : 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed'
+                        }`}
+                    >
+                        {submitting ? <><Loader2 className="w-4 h-4 animate-spin" /> Dispatching…</> : <><CheckCircle className="w-4 h-4" /> Start Ingestion</>}
+                    </button>
+
+                    {/* File type distribution */}
+                    {bulkStats && (
+                        <div className="premium-card p-4">
+                            <div className="flex items-center justify-between mb-3">
+                                <div className="flex items-center gap-2">
+                                    <BarChart3 className="w-4 h-4 text-slate-400" />
+                                    <span className="text-xs font-medium text-slate-700">File Distribution</span>
+                                </div>
+                                <span className="text-xs text-slate-400">{bulkStats.totalFiles} total</span>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                                {Object.entries(bulkStats.counts).map(([ext, count]) => (
+                                    <div key={ext} className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
+                                        {getFileIcon(ext)} {ext.toUpperCase()}: {count}
                                     </div>
                                 ))}
                             </div>
                         </div>
                     )}
-                </div>
 
-                {/* Right Side: Metadata & Intelligence */}
-                <div className="lg:col-span-12 xl:col-span-5 space-y-8">
-                    <div className="premium-card p-10 bg-white border border-slate-200 shadow-sm relative overflow-hidden">
-                        <div className="flex items-center gap-3 mb-10 relative z-10">
-                            <Shield className="w-5 h-5 text-primary" />
-                            <h3 className="text-xs font-black text-slate-800 uppercase tracking-[0.3em]">Governance & Logic Mapping</h3>
-                        </div>
-
-                        {/* Metadata HUD */}
-                        <div className="space-y-8 relative z-10">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                <div className="space-y-2">
-                                    <label className="text-[9px] font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-1.5"><User className="w-3 h-3" /> Target Client Container</label>
-                                    <input 
-                                        name="clientName" value={metadata.clientName} onChange={handleMetaChange}
-                                        className="w-full bg-slate-50 border border-slate-200 p-4 text-xs text-slate-900 rounded-xl focus:border-primary/50 focus:ring-2 focus:ring-primary/10 outline-none shadow-sm uppercase font-bold tracking-tight transition-all placeholder:text-slate-400" 
-                                        placeholder="Ex: TESLA INC / TOYOTA"
-                                    />
+                    {/* Error log */}
+                    {queueStatus.failed > 0 && (
+                        <div className="premium-card overflow-hidden">
+                            <button
+                                onClick={() => setShowErrorLog(!showErrorLog)}
+                                className="w-full flex items-center justify-between px-4 py-3 hover:bg-slate-50 transition-colors"
+                            >
+                                <div className="flex items-center gap-2">
+                                    <AlertCircle className="w-4 h-4 text-red-500" />
+                                    <span className="text-xs font-medium text-red-500">{queueStatus.failed} failed</span>
                                 </div>
-                                <div className="space-y-2">
-                                    <label className="text-[9px] font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-1.5"><Briefcase className="w-3 h-3" /> Project ID</label>
-                                    <input 
-                                        name="projectName" value={metadata.projectName} onChange={handleMetaChange}
-                                        className="w-full bg-slate-50 border border-slate-200 p-4 text-xs text-slate-900 rounded-xl focus:border-primary/50 focus:ring-2 focus:ring-primary/10 outline-none shadow-sm uppercase font-bold tracking-tight transition-all placeholder:text-slate-400" 
-                                        placeholder="Ex: PROJECT X"
-                                    />
-                                </div>
-                                <div className="space-y-2">
-                                    <label className="text-[9px] font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-1.5"><Shield className="w-3 h-3" /> Security Level</label>
-                                    <select 
-                                        name="confidentiality" value={metadata.confidentiality} onChange={handleMetaChange}
-                                        className="w-full bg-slate-50 border border-slate-200 p-4 text-xs text-slate-900 rounded-xl focus:border-primary/50 focus:ring-2 focus:ring-primary/10 outline-none shadow-sm uppercase font-bold tracking-tight transition-all"
-                                    >
-                                        <option>Public</option>
-                                        <option>Internal</option>
-                                        <option>Confidential</option>
-                                        <option>Priority Zero</option>
-                                    </select>
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                <div className="space-y-2">
-                                    <label className="text-[9px] font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-1.5"><User className="w-3 h-3" /> Author / Owner</label>
-                                    <input 
-                                        name="author" value={metadata.author} onChange={handleMetaChange}
-                                        className="w-full bg-slate-50 border border-slate-200 p-4 text-xs text-slate-900 rounded-xl focus:border-primary/50 focus:ring-2 focus:ring-primary/10 outline-none shadow-sm uppercase font-bold tracking-tight transition-all placeholder:text-slate-400" 
-                                        placeholder="Enter staff name..."
-                                    />
-                                </div>
-                                <div className="space-y-2">
-                                    <label className="text-[9px] font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-1.5"><Hash className="w-3 h-3" /> Quotation # / Ref Code</label>
-                                    <input 
-                                        name="quotationNumber" value={metadata.quotationNumber} onChange={handleMetaChange}
-                                        className="w-full bg-slate-50 border border-slate-200 p-4 text-xs text-slate-900 rounded-xl focus:border-primary/50 focus:ring-2 focus:ring-primary/10 outline-none shadow-sm uppercase font-bold tracking-tight transition-all placeholder:text-slate-400" 
-                                        placeholder="Ex: QN-2024-X"
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="space-y-2">
-                                <label className="text-[9px] font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-1.5"><Tag className="w-3 h-3" /> Global Metadata Tags</label>
-                                <input 
-                                    name="tags" value={metadata.tags} onChange={handleMetaChange}
-                                    className="w-full bg-slate-50 border border-slate-200 p-4 text-xs text-slate-900 rounded-xl focus:border-primary/50 focus:ring-2 focus:ring-primary/10 outline-none shadow-sm uppercase font-bold tracking-tight transition-all placeholder:text-slate-400" 
-                                    placeholder="Enter comma separated tags..."
-                                />
-                            </div>
-
-                            {/* AI Intelligence Toggle HUD */}
-                            <div className="pt-8 border-t border-slate-200 space-y-6 relative z-10">
-                                <div className="flex items-center gap-2 mb-4">
-                                    <Cpu className="w-4 h-4 text-primary" />
-                                    <h4 className="text-[10px] font-black text-slate-800 uppercase tracking-widest">Neural Logic Streams</h4>
-                                </div>
-                                
-                                <div className="grid grid-cols-2 gap-4">
-                                    {[
-                                        { key: 'processForAI', label: 'Semantic Indexing', icon: HardDrive },
-                                        { key: 'generateSummary', label: 'AI Summarization', icon: StickyNote },
-                                        { key: 'autoMetadata', label: 'Meta Reasoning', icon: Layout },
-                                        { key: 'ocrOption', label: 'OCR Extraction', icon: Image }
-                                    ].map(opt => (
-                                        <label key={opt.key} className="flex items-center gap-3 p-4 bg-slate-50 border border-slate-200 shadow-sm hover:border-primary/40 hover:bg-white transition-all rounded-2xl cursor-pointer group">
-                                            <input 
-                                                type="checkbox" 
-                                                name={opt.key} 
-                                                checked={aiOptions[opt.key]} 
-                                                onChange={handleAIChange}
-                                                className="w-4 h-4 accent-primary" 
-                                            />
-                                            <div className="flex flex-col">
-                                                <span className="text-[10px] font-black text-slate-600 group-hover:text-primary transition-colors uppercase tracking-tight">{opt.label}</span>
-                                            </div>
-                                        </label>
+                                <ChevronRight className={`w-4 h-4 text-slate-400 transition-transform ${showErrorLog ? 'rotate-90' : ''}`} />
+                            </button>
+                            {showErrorLog && failedFilesLog.length > 0 && (
+                                <div className="border-t border-slate-100 divide-y divide-slate-100 max-h-48 overflow-y-auto">
+                                    {failedFilesLog.map((f, i) => (
+                                        <div key={i} className="px-4 py-2.5">
+                                            <p className="text-xs text-slate-700 truncate font-medium">{f.name || f.fileName || 'Unknown File'}</p>
+                                            <p className="text-xs text-red-500/70 truncate mt-0.5">{f.error || 'Processing failed.'}</p>
+                                        </div>
                                     ))}
                                 </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+
+                {/* Right: Metadata form — 6 fields only */}
+                <div className="lg:col-span-5">
+                    {/* Auto Detect / Manual Enter toggle */}
+                    <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg w-fit shadow-sm mb-4">
+                        {[
+                            { id: false, label: 'Manual Enter', icon: Tag },
+                            { id: true,  label: 'Auto Detect',  icon: Sparkles }
+                        ].map(({ id, label, icon: Icon }) => (
+                            <button
+                                key={String(id)}
+                                onClick={() => setAutoDetect(id)}
+                                className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${autoDetect === id ? 'bg-primary/10 text-primary' : 'text-slate-500 hover:text-slate-900'}`}
+                            >
+                                <Icon className="w-4 h-4" /> {label}
+                            </button>
+                        ))}
+                    </div>
+
+                    <div className="premium-card p-5 space-y-4">
+                        <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+                            <Tag className="w-4 h-4 text-slate-400" />
+                            <h3 className="text-sm font-semibold text-slate-900">Document Details</h3>
+                        </div>
+
+                        {/* Client Name */}
+                        <div className="space-y-1.5">
+                            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                                <User className="w-3.5 h-3.5" /> Client Name
+                                {autoDetect && <span className="text-primary font-normal">(auto)</span>}
+                            </label>
+                            <input
+                                name="clientName"
+                                value={metadata.clientName}
+                                onChange={handleMetaChange}
+                                disabled={autoDetect}
+                                className={autoDetect ? `${inputCls} opacity-50 cursor-not-allowed bg-slate-50` : inputCls}
+                                placeholder={autoDetect ? 'Determined automatically per file' : 'e.g. Tesla Inc'}
+                            />
+                        </div>
+
+                        {/* Year */}
+                        <div className="space-y-1.5">
+                            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                                <Hash className="w-3.5 h-3.5" /> Year
+                            </label>
+                            <input
+                                name="year"
+                                value={metadata.year}
+                                onChange={handleMetaChange}
+                                className={inputCls}
+                                placeholder="e.g. 2024"
+                                maxLength={4}
+                            />
+                        </div>
+
+                        {/* Product Name */}
+                        <div className="space-y-1.5">
+                            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                                <Briefcase className="w-3.5 h-3.5" /> Product Name
+                            </label>
+                            <input
+                                name="productName"
+                                value={metadata.productName}
+                                onChange={handleMetaChange}
+                                className={inputCls}
+                                placeholder="e.g. Paint Booth"
+                            />
+                        </div>
+
+                        {/* Product Size */}
+                        <div className="space-y-1.5">
+                            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                                <Layout className="w-3.5 h-3.5" /> Product Size
+                            </label>
+                            <input
+                                name="productSize"
+                                value={metadata.productSize}
+                                onChange={handleMetaChange}
+                                className={inputCls}
+                                placeholder="e.g. 3 HP, 500L, 2000x1000mm"
+                            />
+                        </div>
+
+                        {/* Project */}
+                        <div className="space-y-1.5">
+                            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                                <Shield className="w-3.5 h-3.5" /> Project
+                                {autoDetect && <span className="text-primary font-normal">(auto)</span>}
+                            </label>
+                            <input
+                                name="projectName"
+                                value={metadata.projectName}
+                                onChange={handleMetaChange}
+                                disabled={autoDetect}
+                                className={autoDetect ? `${inputCls} opacity-50 cursor-not-allowed bg-slate-50` : inputCls}
+                                placeholder={autoDetect ? 'Determined automatically per file' : 'e.g. Project Alpha'}
+                            />
+                        </div>
+
+                        {/* Keywords — free-form blank textarea */}
+                        <div className="space-y-1.5">
+                            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                                <StickyNote className="w-3.5 h-3.5" /> Keywords
+                                <span className="text-slate-400 font-normal">(from client)</span>
+                            </label>
+                            <textarea
+                                name="keywords"
+                                value={metadata.keywords}
+                                onChange={handleMetaChange}
+                                className={`${inputCls} resize-none h-24`}
+                                placeholder="Enter any keywords, terms, or notes provided by the client…"
+                            />
+                        </div>
+
+                        {/* AI options */}
+                        <div className="pt-3 border-t border-slate-100 space-y-3">
+                            <div className="flex items-center gap-2 mb-2">
+                                <Cpu className="w-4 h-4 text-slate-400" />
+                                <h4 className="text-xs font-semibold text-slate-600 uppercase tracking-wider">AI Processing</h4>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                                {[
+                                    { key: 'processForAI', label: 'Semantic Index', icon: HardDrive },
+                                    { key: 'generateSummary', label: 'AI Summary', icon: StickyNote },
+                                    { key: 'ocrOption', label: 'OCR Extract', icon: Image }
+                                ].map(opt => (
+                                    <label key={opt.key} className="flex items-center gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer hover:border-primary/30 hover:bg-primary/5 transition-all group">
+                                        <input
+                                            type="checkbox"
+                                            name={opt.key}
+                                            checked={aiOptions[opt.key]}
+                                            onChange={handleAIChange}
+                                            className="w-3.5 h-3.5 accent-primary"
+                                        />
+                                        <span className="text-xs text-slate-500 group-hover:text-slate-700 transition-colors">{opt.label}</span>
+                                    </label>
+                                ))}
                             </div>
                         </div>
                     </div>
                 </div>
             </div>
 
-            {/* Ingestion Results Visualization */}
-            {processedFiles.length > 0 && (
-                <div className="mt-16 space-y-8 animate-scale-in">
-                    <div className="flex items-center justify-between border-b border-slate-200 pb-8">
-                        <div className="flex items-center gap-4">
-                            <div className="w-12 h-12 bg-primary/10 flex items-center justify-center rounded-2xl border border-primary/20">
-                                <Sparkles className="w-6 h-6 text-primary" />
-                            </div>
-                             <h3 className="text-2xl font-black text-slate-900 uppercase tracking-tighter leading-none">Ingestion Summary</h3>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {processedFiles.map((res, i) => (
-                            <div key={i} className={`p-8 border-2 rounded-[3rem] bg-white shadow-xl transition-all hover:-translate-y-2 ${
-                                res.status === 'success' ? 'border-primary/20 hover:border-primary/60 shadow-primary/5' : 'border-red-100 hover:border-red-300'
-                            }`}>
-                                <div className="flex items-start justify-between mb-6">
-                                    <div className="flex items-center gap-3">
-                                        <div className={`p-2 rounded-xl ${res.status === 'success' ? 'bg-primary/10 text-primary' : 'bg-red-50 text-red-500'}`}>
-                                            {res.status === 'success' ? <CheckCircle className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
-                                        </div>
-                                        <p className="text-sm font-black text-slate-800 truncate max-w-[180px] uppercase tracking-tight">{res.name}</p>
-                                    </div>
-                                </div>
-                                <div className="p-4 bg-slate-50 border border-slate-100 rounded-2xl">
-                                    <p className="text-[10px] font-bold text-slate-600 italic leading-snug uppercase tracking-tight">
-                                        {res.status === 'success' ? `Successfully indexed into specialized client container.` : res.message || res.error}
-                                    </p>
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            )}
         </div>
     )
 }

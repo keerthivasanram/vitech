@@ -1,11 +1,9 @@
 // Central API Configuration
-// Replace the BASE_URL with your ngrok public URL when sharing externally
-// Example: https://xxxx.ngrok-free.app
+// Set VITE_API_URL in .env.production for a custom domain or ngrok URL.
+// Falls back to same-origin in production, localhost:5000 in dev.
 
-const isProduction = import.meta.env.PROD;
-const API_BASE_URL = window.location.origin.includes('localhost') 
-    ? 'http://localhost:5000' 
-    : window.location.origin;
+const API_BASE_URL = import.meta.env.VITE_API_URL
+    || (import.meta.env.DEV ? 'http://localhost:5000' : window.location.origin);
 
 // For explicit ngrok usage, you can uncomment and set it here:
 // const API_BASE_URL = 'https://xxxx.ngrok-free.app'; 

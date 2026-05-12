@@ -1,4 +1,5 @@
 const { MongoClient } = require('mongodb');
+const bcrypt = require('bcryptjs');
 require('dotenv').config({ override: false });
 
 const uri = process.env.MONGODB_URI || 'mongodb://localhost:27017/technical_search_db';
@@ -31,26 +32,93 @@ const initDb = async () => {
         await db.collection('documents').createIndex({ machine_category: 1 });
         await db.collection('documents').createIndex({ technical_model: 1 });
 
-        // Index: Chunks (Document ID, Text search)
+        // Index: Chunks (Document ID, Text search on search_blob + chunk_text)
         await db.collection('chunks').createIndex({ document_id: 1 });
-        await db.collection('chunks').createIndex({ chunk_text: 'text' });
+        try {
+            await db.collection('chunks').createIndex(
+                { search_blob: 'text', chunk_text: 'text' },
+                { name: 'chunks_text_search' }
+            );
+        } catch (e) {
+            // If old single-field text index exists, drop it and create the compound one
+            if (e.code === 85 || e.codeName === 'IndexOptionsConflict') {
+                try { await db.collection('chunks').dropIndex('chunk_text_text'); } catch {}
+                await db.collection('chunks').createIndex(
+                    { search_blob: 'text', chunk_text: 'text' },
+                    { name: 'chunks_text_search' }
+                );
+            }
+        }
 
         // Note: Vector Index must often be created via Atlas UI or specific API calls for Atlas Vector Search
         // but we can try to define it here if the environment supports it.
         console.log('[DB] Essential indexes verified/created.');
+
+        await db.collection('chunks').createIndex({ user_keywords: 1 });
+        await db.collection('chunks').createIndex({ file_name: 1 });
+
+        // Filter indexes on chunks — prevents full-collection regex scan at 10k+ files
+        await db.collection('chunks').createIndex({ 'metadata.company': 1 }, { background: true });
+        await db.collection('chunks').createIndex({ 'metadata.project_no': 1 }, { background: true });
+        await db.collection('chunks').createIndex({ 'metadata.doc_type': 1 }, { background: true });
+        await db.collection('chunks').createIndex({ hasDimensions: 1, 'metadata.company': 1 }, { background: true });
+        await db.collection('chunks').createIndex({ 'metadata.company': 1, document_id: 1 }, { background: true });
+        await db.collection('chunks').createIndex(
+            { 'structured_rows.label': 1, 'structured_rows.value': 1 },
+            { sparse: true, name: 'chunks_structured_rows', background: true }
+        );
 
         // Index: Assets (CAD / IMAGE files — metadata only, no text content)
         await db.collection('assets').createIndex({ fileName: 1 });
         await db.collection('assets').createIndex({ type: 1 });
         await db.collection('assets').createIndex({ 'metadata.client': 1, 'metadata.project': 1 });
         await db.collection('assets').createIndex({ 'metadata.uploadedAt': -1 });
+        await db.collection('assets').createIndex({ 'metadata.keywords': 1 });
+        await db.collection('assets').createIndex({ search_blob: 'text' });
 
-        // Index: Processing Queue
+        // Index: Processing Queue (legacy — kept for in-flight jobs compatibility)
         await db.collection('processing_queue').createIndex({ file_path: 1 });
         await db.collection('processing_queue').createIndex({ status: 1 });
+        await db.collection('processing_queue').createIndex({ fileId: 1 });
+        await db.collection('processing_queue').createIndex({ updated_at: -1 });
+
+        // Index: Files Collection (unified schema — replaces processing_queue as source of truth)
+        await db.collection('files').createIndex({ id: 1 }, { unique: true });
+        await db.collection('files').createIndex({ status: 1 });
+        await db.collection('files').createIndex({ client: 1, project: 1 });
+        await db.collection('files').createIndex({ updated_at: -1 });
+        await db.collection('files').createIndex({ created_at: -1 });
+        await db.collection('files').createIndex({ type: 1 });
+        await db.collection('files').createIndex({ batchId: 1 }); // batch-summary aggregation
+
+        // Index: Activity Logs (persistent logger) — TTL auto-purges entries older than 90 days
+        await db.collection('activity_logs').createIndex({ created_at: -1 });
+        await db.collection('activity_logs').createIndex({ action: 1 });
+        await db.collection('activity_logs').createIndex(
+            { created_at: 1 },
+            { expireAfterSeconds: 90 * 24 * 60 * 60, name: 'activity_logs_ttl' }
+        );
 
         // Index: Search Logs
         await db.collection('search_logs').createIndex({ created_at: -1 });
+
+        // Index: Search Clicks (learning-to-rank signal — query→doc click events)
+        await db.collection('search_clicks').createIndex({ query: 1, docId: 1 });
+        await db.collection('search_clicks').createIndex({ created_at: -1 });
+
+        // Index: Users
+        await db.collection('users').createIndex({ username: 1 }, { unique: true });
+
+        // Index: Doc Metadata (Advanced Search Fields)
+        await db.collection('doc_metadata').createIndex({ originalId: 1 }, { unique: true });
+        await db.collection('doc_metadata').createIndex({ clientName: 1 });
+        await db.collection('doc_metadata').createIndex({ year: 1 });
+        await db.collection('doc_metadata').createIndex({ productName: 1 });
+        await db.collection('doc_metadata').createIndex({ keywords: 1 });
+        await db.collection('doc_metadata').createIndex({ updatedAt: -1 });
+
+        // Bootstrap Admin
+        await bootstrapAdmin(db);
 
         return db;
     } catch (err) {
@@ -58,6 +126,37 @@ const initDb = async () => {
         throw err;
     }
 };
+
+/**
+ * Bootstrap the initial admin user if none exists.
+ */
+const bootstrapAdmin = async (database) => {
+    try {
+        const adminExists = await database.collection('users').findOne({ role: 'admin' });
+        if (adminExists) {
+            console.log('[BOOTSTRAP] Admin user already exists.');
+            return;
+        }
+
+        const password = process.env.ADMIN_PASSWORD;
+        if (!password) {
+            console.error('[BOOTSTRAP_ERROR] ADMIN_PASSWORD not set in .env');
+            return;
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 10);
+        await database.collection('users').insertOne({
+            username: 'admin',
+            password: hashedPassword,
+            role: 'admin',
+            createdAt: new Date()
+        });
+        console.log('[BOOTSTRAP] Admin user created successfully.');
+    } catch (err) {
+        console.error('[BOOTSTRAP_ERROR]:', err.message);
+    }
+};
+
 
 /**
  * Getter for the database instance.
