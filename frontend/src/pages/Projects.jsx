@@ -1,41 +1,12 @@
-import React, { useState, useEffect, useRef } from 'react'
-import { createPortal } from 'react-dom'
-import { useNavigate } from 'react-router-dom'
-import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig'
-import toast from 'react-hot-toast'
+import React, { useState, useEffect } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig';
+import toast from 'react-hot-toast';
 import {
-    FolderGit2, Search, ArrowLeft,
-    FileText, Clock, Eye, ChevronRight, Cog,
-    ChevronDown, Calendar, Layers, Plus, Trash2,
-    MoreHorizontal, X, Building2, Pencil, CheckSquare
-} from 'lucide-react'
-
-const MS_OFFICE_EXTS = new Set(['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'csv']);
-const CAD_EXTS       = new Set(['dwg', 'dxf', 'sldprt', 'sldasm', 'slddrw', 'prt', 'asm', 'ipt', 'iam', 'catpart', 'catproduct', '3ds', 'sat', 'fbx', 'dae', 'step', 'stp', 'iges', 'igs', 'stl', 'obj']);
-
-const EXT_LABEL = {
-    pdf: 'PDF', docx: 'Word', doc: 'Word', xlsx: 'Excel', xls: 'Excel',
-    pptx: 'PowerPoint', ppt: 'PowerPoint', txt: 'Text', csv: 'CSV',
-    dwg: 'CAD', dxf: 'CAD', step: 'CAD', stp: 'CAD', iges: 'CAD', igs: 'CAD',
-    stl: '3D', obj: '3D', jpg: 'Image', jpeg: 'Image', png: 'Image'
-};
-const EXT_COLOR = {
-    pdf:  'text-red-600 bg-red-50 border-red-200',
-    docx: 'text-blue-600 bg-blue-50 border-blue-200',
-    doc:  'text-blue-600 bg-blue-50 border-blue-200',
-    xlsx: 'text-emerald-600 bg-emerald-50 border-emerald-200',
-    xls:  'text-emerald-600 bg-emerald-50 border-emerald-200',
-    pptx: 'text-orange-600 bg-orange-50 border-orange-200',
-    ppt:  'text-orange-600 bg-orange-50 border-orange-200',
-    csv:  'text-teal-600 bg-teal-50 border-teal-200',
-    txt:  'text-slate-600 bg-slate-50 border-slate-200',
-    dwg:  'text-violet-600 bg-violet-50 border-violet-200',
-    dxf:  'text-violet-600 bg-violet-50 border-violet-200',
-    step: 'text-violet-600 bg-violet-50 border-violet-200',
-    stp:  'text-violet-600 bg-violet-50 border-violet-200',
-};
-const extColor = ext => EXT_COLOR[ext] || 'text-slate-500 bg-slate-50 border-slate-200';
-const extLabel = ext => EXT_LABEL[ext] || ext.toUpperCase();
+    Search, Cog, ChevronRight, Plus, Trash2, FolderOpen,
+    Clock, X, ArrowLeft, Pencil, Loader2
+} from 'lucide-react';
+import FolderView from '../components/FolderView';
 
 const InlineModal = ({ title, onClose, children }) => (
     <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50" onClick={onClose}>
@@ -51,196 +22,14 @@ const InlineModal = ({ title, onClose, children }) => (
     </div>
 );
 
-const FileActionMenu = ({ doc, onPreview, onDeleteFile, clients, allProjects, onMoveClientConfirm, onMoveProjectConfirm, onFetchClients, actionLoading }) => {
-    const [open, setOpen] = useState(false);
-    const [subMenu, setSubMenu] = useState(null); // null | 'client' | 'project'
-    const [moveValue, setMoveValue] = useState('');
-    const [menuPos, setMenuPos] = useState({ top: 0, right: 0 });
-    const btnRef = useRef(null);
-    const closeAll = () => { setOpen(false); setSubMenu(null); setMoveValue(''); };
-    const handleOpen = () => {
-        if (btnRef.current) {
-            const rect = btnRef.current.getBoundingClientRect();
-            setMenuPos({ top: rect.bottom + 4, right: window.innerWidth - rect.right });
-        }
-        setOpen(true); setSubMenu(null); setMoveValue('');
-    };
-    return (
-        <div className="flex items-center gap-1 shrink-0">
-            <button onClick={onPreview} className="p-2 rounded-lg text-slate-400 hover:text-primary hover:bg-primary/10 transition-colors">
-                <Eye className="w-4 h-4" />
-            </button>
-            <div>
-                <button ref={btnRef} onClick={open ? closeAll : handleOpen} className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors">
-                    <MoreHorizontal className="w-4 h-4" />
-                </button>
-                {open && createPortal(<div className="fixed inset-0 z-[9998]" onClick={closeAll} />, document.body)}
-                {open && !subMenu && createPortal(
-                    <div style={{ position: 'fixed', top: menuPos.top, right: menuPos.right, zIndex: 9999 }} className="bg-white border border-slate-200 rounded-lg shadow-lg py-1 min-w-[168px]">
-                        <button onClick={() => { setSubMenu('client'); onFetchClients?.(); }}
-                            className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2">
-                            <Building2 className="w-3.5 h-3.5 text-slate-400" /> Move to Client
-                        </button>
-                        <button onClick={() => setSubMenu('project')}
-                            className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2">
-                            <FolderGit2 className="w-3.5 h-3.5 text-slate-400" /> Move to Project
-                        </button>
-                        <div className="my-1 border-t border-slate-100" />
-                        <button onClick={() => { closeAll(); onDeleteFile(); }}
-                            className="w-full text-left px-3 py-2 text-xs text-red-600 hover:bg-red-50 flex items-center gap-2">
-                            <Trash2 className="w-3.5 h-3.5" /> Delete File
-                        </button>
-                    </div>,
-                    document.body
-                )}
-                {open && subMenu && createPortal(
-                    <div style={{ position: 'fixed', top: menuPos.top, right: menuPos.right, zIndex: 9999 }} className="bg-white border border-slate-200 rounded-xl shadow-xl w-56 p-3">
-                        <div className="flex items-center gap-2 mb-2">
-                            <button onClick={() => { setSubMenu(null); setMoveValue(''); }}
-                                className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors">
-                                <ArrowLeft className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="text-xs font-semibold text-slate-800">
-                                {subMenu === 'client' ? 'Move to Client' : 'Move to Project'}
-                            </span>
-                        </div>
-                        <p className="text-[10px] text-slate-400 truncate mb-2">{doc.name}</p>
-                        <select value={moveValue} onChange={e => setMoveValue(e.target.value)}
-                            className="w-full border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-900 mb-3 focus:outline-none focus:ring-2 focus:ring-primary/20">
-                            <option value="">Select {subMenu}…</option>
-                            {subMenu === 'client'
-                                ? (clients || []).map(c => <option key={c.name} value={c.name}>{c.name}</option>)
-                                : (allProjects || []).map(p => <option key={p.name} value={p.name}>{p.name}</option>)
-                            }
-                        </select>
-                        <div className="flex gap-2">
-                            <button onClick={closeAll}
-                                className="flex-1 px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg transition-colors">
-                                Cancel
-                            </button>
-                            <button
-                                disabled={!moveValue || actionLoading}
-                                onClick={async () => {
-                                    if (subMenu === 'client') await onMoveClientConfirm?.(doc, moveValue);
-                                    else await onMoveProjectConfirm?.(doc, moveValue);
-                                    closeAll();
-                                }}
-                                className="flex-1 px-3 py-1.5 text-xs bg-primary text-white rounded-lg hover:bg-primary-hover transition-colors disabled:opacity-50"
-                            >
-                                {actionLoading ? 'Moving…' : 'Move'}
-                            </button>
-                        </div>
-                    </div>,
-                    document.body
-                )}
-            </div>
-        </div>
-    );
-};
-
-const YearGroup = ({ year, fileTypes, onPreview, onDeleteFile, clients, allProjects, onMoveClientConfirm, onMoveProjectConfirm, onFetchClients, actionLoading, selectMode, selectedIds, onToggleSelect }) => {
-    const [open, setOpen] = useState(true);
-    const totalFiles = Object.values(fileTypes).reduce((s, arr) => s + arr.length, 0);
-    return (
-        <div className="premium-card overflow-hidden">
-            <button onClick={() => setOpen(o => !o)}
-                className="w-full flex items-center justify-between px-5 py-4 hover:bg-slate-50 transition-colors">
-                <div className="flex items-center gap-3">
-                    <Calendar className="w-4 h-4 text-primary" />
-                    <span className="text-sm font-semibold text-slate-800">{year}</span>
-                    <span className="text-xs text-slate-400">{totalFiles} file{totalFiles !== 1 ? 's' : ''}</span>
-                </div>
-                <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${open ? '' : '-rotate-90'}`} />
-            </button>
-            {open && (
-                <div className="border-t border-slate-100 divide-y divide-slate-100">
-                    {Object.entries(fileTypes).map(([ext, files]) => (
-                        <div key={ext}>
-                            <div className="flex items-center gap-2 px-5 py-2 bg-slate-50/60">
-                                <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded border ${extColor(ext)}`}>
-                                    {extLabel(ext)}
-                                </span>
-                                <span className="text-xs text-slate-400">{files.length} file{files.length !== 1 ? 's' : ''}</span>
-                            </div>
-                            {files.map(doc => (
-                                <div key={doc.id} className="flex items-center justify-between px-5 py-3 hover:bg-slate-50 transition-colors group">
-                                    {selectMode && (
-                                        <input type="checkbox" checked={selectedIds?.has(doc.id)} onChange={() => onToggleSelect?.(doc.id)}
-                                            className="w-4 h-4 accent-primary shrink-0 cursor-pointer mr-2" />
-                                    )}
-                                    <div className="flex items-center gap-3 min-w-0">
-                                        <FileText className="w-4 h-4 text-slate-300 shrink-0" />
-                                        <div className="min-w-0">
-                                            <p className="text-sm text-slate-700 group-hover:text-slate-900 transition-colors truncate">{doc.name}</p>
-                                            <div className="flex items-center gap-2 mt-0.5">
-                                                <Clock className="w-3 h-3 text-slate-400" />
-                                                <span className="text-xs text-slate-400">{doc.date || '—'}</span>
-                                                {doc.client && <><span className="text-slate-300">·</span><span className="text-xs text-slate-400">{doc.client}</span></>}
-                                                {doc.size && <><span className="text-slate-300">·</span><span className="text-xs text-slate-400">{doc.size}</span></>}
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <FileActionMenu
-                                        doc={doc}
-                                        onPreview={() => onPreview(doc)}
-                                        onDeleteFile={() => onDeleteFile(doc)}
-                                        clients={clients}
-                                        allProjects={allProjects}
-                                        onMoveClientConfirm={onMoveClientConfirm}
-                                        onMoveProjectConfirm={onMoveProjectConfirm}
-                                        onFetchClients={onFetchClients}
-                                        actionLoading={actionLoading}
-                                    />
-                                </div>
-                            ))}
-                        </div>
-                    ))}
-                </div>
-            )}
-        </div>
-    );
-};
-
-const FileRow = ({ doc, onPreview, onDeleteFile, clients, allProjects, onMoveClientConfirm, onMoveProjectConfirm, onFetchClients, actionLoading, selectMode, isSelected, onToggleSelect }) => (
-    <div className="flex items-center justify-between px-4 py-3 hover:bg-slate-50 transition-colors group">
-        {selectMode && (
-            <input type="checkbox" checked={isSelected} onChange={() => onToggleSelect(doc.id)}
-                className="w-4 h-4 accent-primary shrink-0 cursor-pointer mr-1" />
-        )}
-        <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center shrink-0">
-                <FileText className="w-4 h-4 text-slate-400" />
-            </div>
-            <div className="min-w-0">
-                <p className="text-sm text-slate-700 group-hover:text-slate-900 transition-colors truncate">{doc.name}</p>
-                <div className="flex items-center gap-2 mt-0.5">
-                    <Clock className="w-3 h-3 text-slate-400" />
-                    <span className="text-xs text-slate-400">{doc.date}</span>
-                    {doc.client && <><span className="text-slate-300">·</span><span className="text-xs text-slate-400">{doc.client}</span></>}
-                    {doc.size && <><span className="text-slate-300">·</span><span className="text-xs text-slate-400">{doc.size}</span></>}
-                </div>
-            </div>
-        </div>
-        <FileActionMenu
-            doc={doc}
-            onPreview={onPreview}
-            onDeleteFile={onDeleteFile}
-            clients={clients}
-            allProjects={allProjects}
-            onMoveClientConfirm={onMoveClientConfirm}
-            onMoveProjectConfirm={onMoveProjectConfirm}
-            onFetchClients={onFetchClients}
-            actionLoading={actionLoading}
-        />
-    </div>
-);
-
 const ProjectCard = ({ name, docs, lastActivity, onClick }) => (
-    <button onClick={onClick}
-        className="w-full text-left premium-card p-5 hover:border-primary/30 transition-all group">
+    <button
+        onClick={onClick}
+        className="w-full text-left premium-card p-5 hover:border-primary/30 transition-all group"
+    >
         <div className="flex items-start justify-between mb-4">
-            <div className="w-10 h-10 rounded-xl bg-secondary/10 border border-secondary/20 flex items-center justify-center text-secondary">
-                <FolderGit2 className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
+                <FolderOpen className="w-5 h-5" />
             </div>
             <span className="text-lg font-semibold text-slate-900">{docs}</span>
         </div>
@@ -255,37 +44,16 @@ const ProjectCard = ({ name, docs, lastActivity, onClick }) => (
     </button>
 );
 
-const ProjectsPage = () => {
-    const navigate = useNavigate()
-    const [projects,        setProjects]       = useState([])
-    const [isLoading,       setIsLoading]      = useState(true)
-    const [searchTerm,      setSearchTerm]     = useState('')
-    const [selectedProject, setSelectedProject]= useState(null)
-    const [projectDocs,     setProjectDocs]    = useState([])
-    const [fileTypeFilter,  setFileTypeFilter] = useState('All')
-    const [subSearch,       setSubSearch]      = useState('')
-    const [viewMode,        setViewMode]       = useState('list')
-    const [groupedFiles,    setGroupedFiles]   = useState(null)
-    const [groupedLoading,  setGroupedLoading] = useState(false)
+// ─── Projects List Page ──────────────────────────────────────────────────────
 
-    // Modal / action state
-    const [modal,          setModal]          = useState(null)
-    const [addName,        setAddName]        = useState('')
-    const [actionFile,     setActionFile]     = useState(null)
-    const [moveTarget,     setMoveTarget]     = useState('')
-    const [allClients,     setAllClients]     = useState([])
-    const [actionLoading,  setActionLoading]  = useState(false)
-
-    // Rename state
-    const [editingName,    setEditingName]    = useState(false)
-    const [nameInput,      setNameInput]      = useState('')
-
-    // Multi-select state
-    const [selectMode,     setSelectMode]     = useState(false)
-    const [selectedIds,    setSelectedIds]    = useState(new Set())
-    const [bulkMoveTarget, setBulkMoveTarget] = useState('')
-    const [bulkMoveDest,   setBulkMoveDest]   = useState('')
-    const [bulkMoving,     setBulkMoving]     = useState(false)
+const ProjectsListPage = () => {
+    const navigate = useNavigate();
+    const [projects, setProjects] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [searchTerm, setSearchTerm] = useState('');
+    const [modal, setModal] = useState(null);
+    const [addName, setAddName] = useState('');
+    const [actionLoading, setActionLoading] = useState(false);
 
     const authHeaders = {
         ...NGROK_HEADERS,
@@ -294,206 +62,34 @@ const ProjectsPage = () => {
     };
 
     useEffect(() => { fetchProjects(); }, []);
-    useEffect(() => {
-        if (selectedProject) {
-            setViewMode('list');
-            setGroupedFiles(null);
-            setFileTypeFilter('All');
-            fetchProjectDocuments(selectedProject.name);
-        }
-    }, [selectedProject]);
-    useEffect(() => {
-        if (selectedProject && viewMode === 'grouped' && !groupedFiles) {
-            fetchGroupedFiles(selectedProject.name);
-        }
-    }, [viewMode]);
 
     const fetchProjects = async () => {
         try {
-            const res  = await fetch(getApiUrl('/api/projects'), { headers: authHeaders });
+            const res = await fetch(getApiUrl('/api/projects'), { headers: authHeaders });
             const data = await res.json();
             setProjects(Array.isArray(data) ? data : []);
-        } catch (err) { console.error('Failed to load projects:', err); }
-        finally { setIsLoading(false); }
+        } catch (err) {
+            console.error('Failed to load projects:', err);
+        } finally {
+            setLoading(false);
+        }
     };
 
-    const fetchProjectDocuments = async (name) => {
-        try {
-            const res  = await fetch(getApiUrl(`/api/projects/${encodeURIComponent(name)}/documents`), { headers: authHeaders });
-            const data = await res.json();
-            setProjectDocs(Array.isArray(data) ? data : []);
-        } catch (err) { console.error('Failed to load project docs:', err); }
-    };
-
-    const fetchGroupedFiles = async (name) => {
-        setGroupedLoading(true);
-        try {
-            const res  = await fetch(getApiUrl(`/api/projects/${encodeURIComponent(name)}/files`), { headers: authHeaders });
-            const data = await res.json();
-            setGroupedFiles(data && typeof data === 'object' ? data : {});
-        } catch { setGroupedFiles({}); }
-        finally { setGroupedLoading(false); }
-    };
-
-    const fetchAllClients = async () => {
-        if (allClients.length > 0) return;
-        try {
-            const res  = await fetch(getApiUrl('/api/clients'), { headers: authHeaders });
-            const data = await res.json();
-            setAllClients(Array.isArray(data) ? data : []);
-        } catch {}
-    };
-
-    const closeModal = () => { setModal(null); setActionFile(null); setMoveTarget(''); setAddName(''); };
-
-    const handleAddProject = async () => {
+    const handleAdd = async () => {
         if (!addName.trim()) return;
         setActionLoading(true);
         try {
-            const res = await fetch(getApiUrl('/api/projects'), { method: 'POST', headers: authHeaders, body: JSON.stringify({ name: addName.trim() }) });
-            if (res.ok) { toast.success(`Project "${addName.trim()}" created`); closeModal(); fetchProjects(); }
-            else toast.error('Failed to create project');
-        } catch { toast.error('Network error'); }
-        finally { setActionLoading(false); }
-    };
-
-    const handleDeleteProject = async () => {
-        if (!selectedProject) return;
-        setActionLoading(true);
-        try {
-            const res  = await fetch(getApiUrl(`/api/projects/${encodeURIComponent(selectedProject.name)}`), { method: 'DELETE', headers: authHeaders });
-            const data = await res.json();
-            if (data.success) {
-                toast.success(`Project deleted — ${data.deletedFiles} file(s) removed`);
-                closeModal();
-                setSelectedProject(null);
-                setGroupedFiles(null);
-                fetchProjects();
-            } else toast.error('Failed to delete project');
-        } catch { toast.error('Network error'); }
-        finally { setActionLoading(false); }
-    };
-
-    const handleMoveFile = async () => {
-        if (!actionFile || !moveTarget) return;
-        setActionLoading(true);
-        const body = modal === 'move-client' ? { client: moveTarget } : { project: moveTarget };
-        try {
-            const res = await fetch(getApiUrl(`/api/files/${encodeURIComponent(actionFile.id)}/move`), { method: 'PUT', headers: authHeaders, body: JSON.stringify(body) });
-            if (res.ok) {
-                toast.success(`Moved to "${moveTarget}"`);
-                closeModal();
-                fetchProjectDocuments(selectedProject.name);
-                setGroupedFiles(null);
-            } else toast.error('Move failed');
-        } catch { toast.error('Network error'); }
-        finally { setActionLoading(false); }
-    };
-
-    const handleDeleteFile = async () => {
-        if (!actionFile) return;
-        setActionLoading(true);
-        try {
-            const res = await fetch(getApiUrl(`/api/files/${encodeURIComponent(actionFile.id)}`), { method: 'DELETE', headers: authHeaders });
-            if (res.ok) {
-                toast.success('File deleted');
-                closeModal();
-                fetchProjectDocuments(selectedProject.name);
-                setGroupedFiles(null);
-                fetchProjects();
-            } else toast.error('Delete failed');
-        } catch { toast.error('Network error'); }
-        finally { setActionLoading(false); }
-    };
-
-    const handleMoveFileDirect = async (doc, body) => {
-        setActionLoading(true);
-        try {
-            const res = await fetch(getApiUrl(`/api/files/${encodeURIComponent(doc.id)}/move`), { method: 'PUT', headers: authHeaders, body: JSON.stringify(body) });
-            if (res.ok) {
-                toast.success(`Moved to "${Object.values(body)[0]}"`);
-                fetchProjectDocuments(selectedProject.name);
-                setGroupedFiles(null);
-            } else toast.error('Move failed');
-        } catch { toast.error('Network error'); }
-        finally { setActionLoading(false); }
-    };
-
-    const handleRename = async () => {
-        const trimmed = nameInput.trim();
-        if (!trimmed || trimmed === selectedProject.name) { setEditingName(false); return; }
-        try {
-            const res  = await fetch(getApiUrl(`/api/projects/${encodeURIComponent(selectedProject.name)}/rename`), {
-                method: 'PUT', headers: { ...authHeaders, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ newName: trimmed })
+            const res = await fetch(getApiUrl('/api/projects'), {
+                method: 'POST', headers: authHeaders,
+                body: JSON.stringify({ name: addName.trim() })
             });
-            const data = await res.json();
-            if (data.success) {
-                setSelectedProject(p => ({ ...p, name: data.name }));
+            if (res.ok) {
+                toast.success(`Project "${addName.trim()}" created`);
+                setModal(null); setAddName('');
                 fetchProjects();
-                toast.success('Project renamed');
-            }
-        } catch { toast.error('Rename failed'); }
-        setEditingName(false);
-    };
-
-    const toggleSelect = id => setSelectedIds(prev => {
-        const next = new Set(prev);
-        next.has(id) ? next.delete(id) : next.add(id);
-        return next;
-    });
-
-    const handleBulkMove = async () => {
-        if (!bulkMoveDest || selectedIds.size === 0) return;
-        setBulkMoving(true);
-        const payload = bulkMoveTarget === 'client' ? { client: bulkMoveDest } : { project: bulkMoveDest };
-        try {
-            await Promise.all([...selectedIds].map(id =>
-                fetch(getApiUrl(`/api/files/${encodeURIComponent(id)}/move`), {
-                    method: 'PUT', headers: { ...authHeaders, 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                })
-            ));
-            toast.success(`${selectedIds.size} file${selectedIds.size > 1 ? 's' : ''} moved`);
-            setSelectedIds(new Set()); setSelectMode(false); setBulkMoveDest(''); setBulkMoveTarget('');
-            fetchProjectDocuments(selectedProject.name);
-            setGroupedFiles(null);
-        } catch { toast.error('Bulk move failed'); }
-        setBulkMoving(false);
-    };
-
-    const openDeleteFile  = (doc) => { setActionFile(doc); setModal('delete-file'); };
-
-    const openLocalFile = async (filePath) => {
-        try {
-            const res = await fetch(getApiUrl('/api/upload/open-local'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...NGROK_HEADERS, 'Authorization': `Bearer ${localStorage.getItem('auth_token')}` },
-                body: JSON.stringify({ filePath })
-            });
-            const contentType = res.headers.get('content-type') || '';
-            if (contentType.includes('application/json')) {
-                const data = await res.json();
-                if (!data.success) console.error('Failed to open local file:', data.error);
-            } else {
-                const blob = await res.blob();
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = filePath.split(/[\\/]/).pop();
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                setTimeout(() => URL.revokeObjectURL(url), 5000);
-            }
-        } catch (err) { console.error('Error opening local file:', err); }
-    };
-
-    const previewFile = (doc) => {
-        const ext = (doc.name || '').split('.').pop().toLowerCase();
-        if (CAD_EXTS.has(ext))            navigate(`/cad-preview/${doc.id}`);
-        else if (MS_OFFICE_EXTS.has(ext)) openLocalFile(doc.path);
-        else window.open(getApiUrl(`/api/upload/preview?path=${encodeURIComponent(doc.path)}&token=${localStorage.getItem('auth_token') || ''}`), '_blank');
+            } else toast.error('Failed to create project');
+        } catch { toast.error('Network error'); }
+        finally { setActionLoading(false); }
     };
 
     const filteredProjects = projects.filter(p => {
@@ -501,207 +97,6 @@ const ProjectsPage = () => {
         return kws.length === 0 || kws.every(kw => p.name.toLowerCase().includes(kw));
     });
 
-    // ── Project detail view ───────────────────────────────────────────────────────
-    if (selectedProject) {
-        const availableTypes = ['All', ...Array.from(new Set(
-            projectDocs.map(d => ((d.name || '').split('.').pop() || '').toUpperCase()).filter(Boolean)
-        )).sort()];
-
-        const visibleDocs = projectDocs.filter(d => {
-            const ext = ((d.name || '').split('.').pop() || '').toUpperCase();
-            return (fileTypeFilter === 'All' || ext === fileTypeFilter) &&
-                   subSearch.trim().split(' ').filter(Boolean).every(kw => (d.name || '').toLowerCase().includes(kw));
-        });
-
-        return (
-            <div className="max-w-4xl mx-auto space-y-6 animate-page-in">
-                <div className="flex items-center gap-4">
-                    <button onClick={() => { setSelectedProject(null); setGroupedFiles(null); setSelectMode(false); setSelectedIds(new Set()); setEditingName(false); }}
-                        className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:border-slate-300 transition-all">
-                        <ArrowLeft className="w-4 h-4" />
-                    </button>
-                    <div className="flex-1 min-w-0">
-                        {editingName ? (
-                            <input
-                                autoFocus
-                                value={nameInput}
-                                onChange={e => setNameInput(e.target.value)}
-                                onBlur={handleRename}
-                                onKeyDown={e => { if (e.key === 'Enter') handleRename(); if (e.key === 'Escape') setEditingName(false); }}
-                                className="text-xl font-semibold text-slate-900 bg-transparent border-b-2 border-primary outline-none w-full"
-                            />
-                        ) : (
-                            <div className="flex items-center gap-2">
-                                <h1 className="text-xl font-semibold text-slate-900 truncate">{selectedProject.name}</h1>
-                                <button onClick={() => { setNameInput(selectedProject.name); setEditingName(true); }}
-                                    className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors shrink-0">
-                                    <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                            </div>
-                        )}
-                        <p className="text-sm text-slate-500 mt-0.5">{selectedProject.docs} files in project</p>
-                    </div>
-                    <button
-                        onClick={() => { setSelectMode(s => !s); setSelectedIds(new Set()); setBulkMoveTarget(''); setBulkMoveDest(''); }}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors shrink-0 ${selectMode ? 'bg-primary/10 border-primary/30 text-primary' : 'border-slate-200 text-slate-600 hover:text-slate-900'}`}
-                    >
-                        <CheckSquare className="w-3.5 h-3.5" /> {selectMode ? 'Cancel' : 'Select'}
-                    </button>
-                    <button onClick={() => setModal('delete-project')}
-                        className="p-2 rounded-lg border border-red-200 text-red-400 hover:text-red-600 hover:border-red-300 hover:bg-red-50 transition-all shrink-0"
-                        title="Delete project">
-                        <Trash2 className="w-4 h-4" />
-                    </button>
-                    <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg shadow-sm shrink-0">
-                        <button onClick={() => setViewMode('list')}
-                            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${viewMode === 'list' ? 'bg-primary/10 text-primary' : 'text-slate-500 hover:text-slate-900'}`}>
-                            <FileText className="w-3.5 h-3.5" /> List
-                        </button>
-                        <button onClick={() => setViewMode('grouped')}
-                            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${viewMode === 'grouped' ? 'bg-primary/10 text-primary' : 'text-slate-500 hover:text-slate-900'}`}>
-                            <Layers className="w-3.5 h-3.5" /> By Year
-                        </button>
-                    </div>
-                </div>
-
-                {viewMode === 'list' && (<>
-                    <div className="flex flex-col sm:flex-row gap-3">
-                        <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg shadow-sm flex-wrap">
-                            {availableTypes.map(type => (
-                                <button key={type} onClick={() => setFileTypeFilter(type)}
-                                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${fileTypeFilter === type ? 'bg-primary/10 text-primary' : 'text-slate-500 hover:text-slate-900'}`}>
-                                    {type}
-                                </button>
-                            ))}
-                        </div>
-                        <div className="relative flex-1 sm:max-w-[240px]">
-                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                            <input type="text" placeholder="Search within project…" value={subSearch} onChange={e => setSubSearch(e.target.value)}
-                                className="w-full bg-white border border-slate-200 rounded-lg pl-9 pr-4 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/40 transition-all shadow-sm" />
-                        </div>
-                    </div>
-
-                    {selectMode && selectedIds.size > 0 && (
-                        <div className="bg-slate-900 text-white rounded-xl px-4 py-3 flex items-center gap-3 flex-wrap">
-                            <span className="text-sm font-medium">{selectedIds.size} selected</span>
-                            <div className="flex-1" />
-                            <select value={bulkMoveTarget} onChange={e => { setBulkMoveTarget(e.target.value); setBulkMoveDest(''); if (e.target.value === 'client') fetchAllClients(); }}
-                                className="bg-slate-800 border border-slate-600 rounded-lg px-2 py-1 text-xs text-white">
-                                <option value="">Move to…</option>
-                                <option value="client">Client</option>
-                                <option value="project">Project</option>
-                            </select>
-                            {bulkMoveTarget && (
-                                <select value={bulkMoveDest} onChange={e => setBulkMoveDest(e.target.value)}
-                                    className="bg-slate-800 border border-slate-600 rounded-lg px-2 py-1 text-xs text-white">
-                                    <option value="">Select…</option>
-                                    {bulkMoveTarget === 'client'
-                                        ? allClients.map(c => <option key={c.name} value={c.name}>{c.name}</option>)
-                                        : projects.map(p => <option key={p.name} value={p.name}>{p.name}</option>)
-                                    }
-                                </select>
-                            )}
-                            <button onClick={handleBulkMove} disabled={!bulkMoveDest || bulkMoving}
-                                className="px-3 py-1.5 bg-primary text-slate-900 text-xs font-semibold rounded-lg disabled:opacity-50">
-                                {bulkMoving ? 'Moving…' : 'Move'}
-                            </button>
-                        </div>
-                    )}
-
-                    <div className="premium-card overflow-hidden">
-                        {visibleDocs.length > 0 ? (
-                            <div className="divide-y divide-slate-100">
-                                {visibleDocs.map(doc => (
-                                    <FileRow key={doc.id} doc={doc}
-                                        onPreview={() => previewFile(doc)}
-                                        onDeleteFile={() => openDeleteFile(doc)}
-                                        clients={allClients}
-                                        allProjects={projects}
-                                        onMoveClientConfirm={(d, val) => handleMoveFileDirect(d, { client: val })}
-                                        onMoveProjectConfirm={(d, val) => handleMoveFileDirect(d, { project: val })}
-                                        onFetchClients={fetchAllClients}
-                                        actionLoading={actionLoading}
-                                        selectMode={selectMode}
-                                        isSelected={selectedIds.has(doc.id)}
-                                        onToggleSelect={toggleSelect}
-                                    />
-                                ))}
-                            </div>
-                        ) : (
-                            <div className="flex flex-col items-center justify-center py-20 text-center">
-                                <FileText className="w-8 h-8 text-slate-300 mb-3" />
-                                <p className="text-sm text-slate-500">No files found</p>
-                            </div>
-                        )}
-                    </div>
-                </>)}
-
-                {viewMode === 'grouped' && (
-                    groupedLoading ? (
-                        <div className="flex items-center justify-center py-24 gap-3 text-slate-400">
-                            <Cog className="w-5 h-5 animate-spin" />
-                            <span className="text-sm">Grouping files…</span>
-                        </div>
-                    ) : groupedFiles && Object.keys(groupedFiles).length > 0 ? (
-                        <div className="space-y-4">
-                            {Object.entries(groupedFiles).map(([year, fileTypes]) => (
-                                <YearGroup key={year} year={year} fileTypes={fileTypes}
-                                    onPreview={previewFile}
-                                    onDeleteFile={openDeleteFile}
-                                    clients={allClients}
-                                    allProjects={projects}
-                                    onMoveClientConfirm={(d, val) => handleMoveFileDirect(d, { client: val })}
-                                    onMoveProjectConfirm={(d, val) => handleMoveFileDirect(d, { project: val })}
-                                    onFetchClients={fetchAllClients}
-                                    actionLoading={actionLoading}
-                                    selectMode={selectMode}
-                                    selectedIds={selectedIds}
-                                    onToggleSelect={toggleSelect}
-                                />
-                            ))}
-                        </div>
-                    ) : (
-                        <div className="flex flex-col items-center justify-center py-24 premium-card text-center">
-                            <Calendar className="w-8 h-8 text-slate-300 mb-3" />
-                            <p className="text-sm text-slate-500">No files to group</p>
-                        </div>
-                    )
-                )}
-
-                {modal === 'delete-file' && (
-                    <InlineModal title="Delete File" onClose={closeModal}>
-                        <p className="text-sm text-slate-600 mb-4">
-                            Delete <strong className="text-slate-900">{actionFile?.name}</strong>? This removes it from search results and cannot be undone.
-                        </p>
-                        <div className="flex justify-end gap-2">
-                            <button onClick={closeModal} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-900 rounded-lg transition-colors">Cancel</button>
-                            <button onClick={handleDeleteFile} disabled={actionLoading}
-                                className="px-4 py-2 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors disabled:opacity-50">
-                                {actionLoading ? 'Deleting…' : 'Delete'}
-                            </button>
-                        </div>
-                    </InlineModal>
-                )}
-
-                {modal === 'delete-project' && (
-                    <InlineModal title="Delete Project" onClose={closeModal}>
-                        <p className="text-sm text-slate-600 mb-4">
-                            Delete <strong className="text-slate-900">{selectedProject?.name}</strong>? All {selectedProject?.docs} associated file(s) will be permanently removed. This cannot be undone.
-                        </p>
-                        <div className="flex justify-end gap-2">
-                            <button onClick={closeModal} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-900 rounded-lg transition-colors">Cancel</button>
-                            <button onClick={handleDeleteProject} disabled={actionLoading}
-                                className="px-4 py-2 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors disabled:opacity-50">
-                                {actionLoading ? 'Deleting…' : 'Delete All Files'}
-                            </button>
-                        </div>
-                    </InlineModal>
-                )}
-            </div>
-        );
-    }
-
-    // ── Project list view ─────────────────────────────────────────────────────────
     return (
         <div className="max-w-5xl mx-auto space-y-6 animate-page-in">
             <div className="flex items-center justify-between gap-4 flex-wrap">
@@ -712,17 +107,24 @@ const ProjectsPage = () => {
                 <div className="flex items-center gap-3">
                     <div className="relative">
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                        <input type="text" placeholder="Filter projects…" value={searchTerm} onChange={e => setSearchTerm(e.target.value)}
-                            className="bg-white border border-slate-200 rounded-lg pl-9 pr-4 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/40 transition-all w-48 shadow-sm" />
+                        <input
+                            type="text"
+                            placeholder="Filter projects…"
+                            value={searchTerm}
+                            onChange={e => setSearchTerm(e.target.value)}
+                            className="bg-white border border-slate-200 rounded-lg pl-9 pr-4 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/40 transition-all w-48 shadow-sm"
+                        />
                     </div>
-                    <button onClick={() => setModal('add')}
-                        className="flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover transition-colors shadow-sm shrink-0">
+                    <button
+                        onClick={() => setModal('add')}
+                        className="flex items-center gap-2 px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-hover transition-colors shadow-sm shrink-0"
+                    >
                         <Plus className="w-4 h-4" /> Add Project
                     </button>
                 </div>
             </div>
 
-            {isLoading ? (
+            {loading ? (
                 <div className="flex items-center justify-center py-24 gap-3 text-slate-400">
                     <Cog className="w-5 h-5 animate-spin" />
                     <span className="text-sm">Loading projects…</span>
@@ -730,28 +132,41 @@ const ProjectsPage = () => {
             ) : filteredProjects.length > 0 ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {filteredProjects.map(project => (
-                        <ProjectCard key={project.name} {...project} onClick={() => setSelectedProject(project)} />
+                        <ProjectCard
+                            key={project.name}
+                            {...project}
+                            onClick={() => navigate(`/projects/${encodeURIComponent(project.name)}`)}
+                        />
                     ))}
                 </div>
             ) : (
-                <div className="flex flex-col items-center justify-center py-24 premium-card text-center">
-                    <FolderGit2 className="w-10 h-10 text-slate-300 mb-4" />
-                    <p className="text-sm font-medium text-slate-500 mb-1">No projects found</p>
-                    <p className="text-xs text-slate-400">Add a project or upload documents with a project name to get started</p>
+                <div className="premium-card p-16 text-center">
+                    <FolderOpen className="w-12 h-12 text-slate-300 mx-auto mb-3" />
+                    <p className="text-sm text-slate-500">No projects yet</p>
+                    <p className="text-xs text-slate-400 mt-1">Click "Add Project" to create your first project.</p>
                 </div>
             )}
 
             {modal === 'add' && (
-                <InlineModal title="Add Project" onClose={closeModal}>
-                    <input type="text" placeholder="Project name…" value={addName} onChange={e => setAddName(e.target.value)}
-                        onKeyDown={e => e.key === 'Enter' && handleAddProject()}
+                <InlineModal title="Add New Project" onClose={() => { setModal(null); setAddName(''); }}>
+                    <input
+                        type="text"
                         autoFocus
-                        className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/20 mb-4" />
+                        value={addName}
+                        onChange={e => setAddName(e.target.value)}
+                        onKeyDown={e => e.key === 'Enter' && handleAdd()}
+                        placeholder="Project name"
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg mb-4 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                    />
                     <div className="flex justify-end gap-2">
-                        <button onClick={closeModal} className="px-4 py-2 text-sm text-slate-600 hover:text-slate-900 rounded-lg transition-colors">Cancel</button>
-                        <button onClick={handleAddProject} disabled={!addName.trim() || actionLoading}
-                            className="px-4 py-2 text-sm bg-primary text-white rounded-lg hover:bg-primary-hover transition-colors disabled:opacity-50">
-                            {actionLoading ? 'Creating…' : 'Create'}
+                        <button onClick={() => { setModal(null); setAddName(''); }} className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Cancel</button>
+                        <button
+                            onClick={handleAdd}
+                            disabled={!addName.trim() || actionLoading}
+                            className="px-3 py-1.5 text-xs font-medium text-white bg-primary hover:bg-primary/90 rounded-lg disabled:opacity-50 flex items-center gap-1.5"
+                        >
+                            {actionLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                            Create
                         </button>
                     </div>
                 </InlineModal>
@@ -760,4 +175,137 @@ const ProjectsPage = () => {
     );
 };
 
-export default ProjectsPage
+// ─── Project Folder Page ────────────────────────────────────────────────────
+
+export const ProjectFolderPage = () => {
+    const { projectName, folderId } = useParams();
+    const decoded = decodeURIComponent(projectName || '');
+    const navigate = useNavigate();
+    const [editing, setEditing] = useState(false);
+    const [nameInput, setNameInput] = useState(decoded);
+    const [showDelete, setShowDelete] = useState(false);
+    const [actionLoading, setActionLoading] = useState(false);
+
+    const authHeaders = {
+        ...NGROK_HEADERS,
+        'Authorization': `Bearer ${localStorage.getItem('auth_token')}`,
+        'Content-Type': 'application/json'
+    };
+
+    const handleRename = async () => {
+        const newName = (nameInput || '').trim();
+        if (!newName || newName === decoded) { setEditing(false); return; }
+        setActionLoading(true);
+        try {
+            const res = await fetch(
+                getApiUrl(`/api/projects/${encodeURIComponent(decoded)}/rename`),
+                { method: 'PUT', headers: authHeaders, body: JSON.stringify({ newName }) }
+            );
+            if (res.ok) {
+                toast.success('Project renamed');
+                navigate(`/projects/${encodeURIComponent(newName)}`, { replace: true });
+            } else toast.error('Rename failed');
+        } catch { toast.error('Network error'); }
+        finally { setActionLoading(false); setEditing(false); }
+    };
+
+    const handleDelete = async () => {
+        setActionLoading(true);
+        try {
+            const res = await fetch(
+                getApiUrl(`/api/projects/${encodeURIComponent(decoded)}`),
+                { method: 'DELETE', headers: authHeaders }
+            );
+            const data = await res.json();
+            if (data.success) {
+                toast.success(`Project deleted — ${data.deletedFiles || 0} file(s) removed`);
+                navigate('/projects');
+            } else toast.error('Delete failed');
+        } catch { toast.error('Network error'); }
+        finally { setActionLoading(false); setShowDelete(false); }
+    };
+
+    const buildFolderUrl = (fid) =>
+        fid ? `/projects/${encodeURIComponent(decoded)}/folder/${fid}`
+            : `/projects/${encodeURIComponent(decoded)}`;
+
+    const isRoot = !folderId;
+
+    return (
+        <div className="max-w-5xl mx-auto space-y-4 animate-page-in">
+            {isRoot && (
+                <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                        onClick={() => navigate('/projects')}
+                        className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:border-slate-300 transition-all"
+                    >
+                        <ArrowLeft className="w-4 h-4" />
+                    </button>
+                    <div className="flex-1 min-w-0">
+                        {editing ? (
+                            <input
+                                autoFocus
+                                value={nameInput}
+                                onChange={e => setNameInput(e.target.value)}
+                                onBlur={handleRename}
+                                onKeyDown={e => { if (e.key === 'Enter') handleRename(); if (e.key === 'Escape') setEditing(false); }}
+                                className="text-xl font-semibold text-slate-900 bg-transparent border-b-2 border-primary outline-none w-full"
+                            />
+                        ) : (
+                            <div className="flex items-center gap-2">
+                                <h1 className="text-xl font-semibold text-slate-900 truncate">{decoded}</h1>
+                                <button
+                                    onClick={() => { setNameInput(decoded); setEditing(true); }}
+                                    className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors shrink-0"
+                                >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                            </div>
+                        )}
+                        <p className="text-xs text-slate-500 mt-0.5">Project workspace</p>
+                    </div>
+                    <button
+                        onClick={() => setShowDelete(true)}
+                        className="p-2 rounded-lg border border-red-200 text-red-400 hover:text-red-600 hover:border-red-300 hover:bg-red-50 transition-all shrink-0"
+                        title="Delete project"
+                    >
+                        <Trash2 className="w-4 h-4" />
+                    </button>
+                </div>
+            )}
+
+            <FolderView
+                scope={{ kind: 'project', projectName: decoded }}
+                folderId={folderId || null}
+                buildFolderUrl={buildFolderUrl}
+            />
+
+            {showDelete && (
+                <InlineModal title="Delete Project" onClose={() => setShowDelete(false)}>
+                    <p className="text-sm text-slate-600 mb-4">
+                        Delete <strong className="text-slate-900">{decoded}</strong>? All files in every folder under
+                        this project will be permanently removed. This cannot be undone.
+                    </p>
+                    <div className="flex justify-end gap-2">
+                        <button
+                            onClick={() => setShowDelete(false)}
+                            className="px-4 py-2 text-sm text-slate-600 hover:text-slate-900 rounded-lg transition-colors"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            onClick={handleDelete}
+                            disabled={actionLoading}
+                            className="px-4 py-2 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors disabled:opacity-50 flex items-center gap-1.5"
+                        >
+                            {actionLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                            Delete All Files
+                        </button>
+                    </div>
+                </InlineModal>
+            )}
+        </div>
+    );
+};
+
+export default ProjectsListPage;

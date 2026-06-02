@@ -1,4 +1,5 @@
-import React, { useState, useRef } from 'react'
+import React, { useState, useRef, useEffect } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import useUploadStore from '../store/useUploadStore'
 import {
     Upload,
@@ -24,7 +25,8 @@ import {
     StickyNote,
     BarChart3,
     Plus,
-    Image
+    Image,
+    FolderUp
 } from 'lucide-react'
 import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig'
 import ModernModal from '../components/ModernModal'
@@ -89,6 +91,31 @@ const EnterpriseUpload = () => {
         projectName: '',
         keywords: ''
     })
+
+    // Folder-scoped upload: when the user lands here from inside a client/project folder
+    // (e.g. /upload?client=ELGI&project=Booth-2024&folderId=abc), the destination is locked
+    // to that scope and every uploaded file is stamped with folderId so it lands in that
+    // exact folder rather than the project root.
+    const [searchParams] = useSearchParams()
+    const folderContext = {
+        client:   searchParams.get('client')   || '',
+        project:  searchParams.get('project')  || '',
+        folderId: searchParams.get('folderId') || '',
+        folderName: searchParams.get('folderName') || ''
+    }
+    const isFolderScoped = !!(folderContext.client || folderContext.project || folderContext.folderId)
+
+    useEffect(() => {
+        if (isFolderScoped) {
+            setMetadata(prev => ({
+                ...prev,
+                clientName:  folderContext.client  || prev.clientName,
+                projectName: folderContext.project || prev.projectName
+            }))
+            setAutoDetect(false)
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [folderContext.client, folderContext.project, folderContext.folderId])
 
     const authHeaders = {
         ...NGROK_HEADERS,
@@ -263,6 +290,7 @@ const EnterpriseUpload = () => {
                         formData.append('projectName', autoDetect ? det.project : metadata.projectName);
                         formData.append('keywords', metadata.keywords);
                         formData.append('batchId', sessionBatchId);
+                        if (folderContext.folderId) formData.append('folderId', folderContext.folderId);
                         try {
                             const response = await fetch(getApiUrl('/api/upload'), { method: 'POST', headers: authHeaders, body: formData });
                             if (response.ok) { successCount++; }
@@ -288,7 +316,7 @@ const EnterpriseUpload = () => {
                 const response = await fetch(getApiUrl('/api/upload/process-existing'), {
                     method: 'POST',
                     headers: { ...authHeaders, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ filePath: metadata.directPath, ...metadata, ...aiOptions })
+                    body: JSON.stringify({ filePath: metadata.directPath, ...metadata, ...aiOptions, folderId: folderContext.folderId || null })
                 })
                 const data = await response.json()
                 if (response.ok) {
@@ -356,6 +384,24 @@ const EnterpriseUpload = () => {
                     <p className="text-sm text-slate-500 mt-0.5">Ingest documents and assets into the knowledge base</p>
                 </div>
             </div>
+
+            {/* Folder-scoped destination banner */}
+            {isFolderScoped && (
+                <div className="flex items-center gap-3 p-3 rounded-xl bg-primary/5 border border-primary/20">
+                    <div className="w-9 h-9 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
+                        <FolderUp className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900">Uploading into a specific folder</p>
+                        <p className="text-xs text-slate-500 truncate">
+                            {folderContext.client && <span>{folderContext.client}</span>}
+                            {folderContext.project && <span> › {folderContext.project}</span>}
+                            {folderContext.folderName && <span> › {folderContext.folderName}</span>}
+                            {!folderContext.folderId && <span className="text-slate-400"> (project root)</span>}
+                        </p>
+                    </div>
+                </div>
+            )}
 
             {/* Mode toggle */}
             <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg w-fit shadow-sm">

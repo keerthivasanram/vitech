@@ -35,15 +35,29 @@ class RankingEngine {
 
     /**
      * Safely adds or updates the best scoring chunk to prevent worse matches overwriting better ones.
+     *
+     * Score saturation: when both chunks of the same file reach the score cap (100/1000) due to
+     * many bonuses summing past the denominator, raw equality would freeze the first-arrived chunk.
+     * On a strict-equal score, prefer the chunk with the higher dimension_score in debug_info —
+     * for a dim query, the dim-matching chunk MUST be the representative for that file even if
+     * other chunks reach the same saturated overall score.
      */
     _addOrUpdateHit(docIdStr, docData, score, chunkText) {
         const existing = this.uniqueDocs.get(docIdStr);
-        if (!existing || existing.score < score) {
-            this.uniqueDocs.set(docIdStr, {
-                ...docData,
-                score: score,
-                chunk_text: chunkText
-            });
+        if (!existing) {
+            this.uniqueDocs.set(docIdStr, { ...docData, score: score, chunk_text: chunkText });
+            return;
+        }
+        if (existing.score < score) {
+            this.uniqueDocs.set(docIdStr, { ...docData, score: score, chunk_text: chunkText });
+            return;
+        }
+        if (existing.score === score) {
+            const existingDim = existing.debug_info?.dimension_score || 0;
+            const newDim      = docData.debug_info?.dimension_score || 0;
+            if (newDim > existingDim) {
+                this.uniqueDocs.set(docIdStr, { ...docData, score: score, chunk_text: chunkText });
+            }
         }
     }
 
@@ -80,9 +94,25 @@ class RankingEngine {
      * Sorts, slices, and formats the output to match exact frontend requirements.
      */
     getPaginatedResults(offset = 0, limit = 10) {
-        // Convert map to array and sort descending by score
+        // Convert map to array and sort descending by score, breaking ties on dim/phrase signals
+        // so saturation at score=100 doesn't degrade to insertion-order. Ties between two
+        // 100-scored files are broken by:
+        //   1. dimension_score    — a dim-matching chunk MUST rank above a rescued chunk
+        //   2. phrase bonuses     — phrase-matching files above non-matching
+        //   3. cluster_match      — clustered all-keyword hits above scattered
         const sortedDocs = Array.from(this.uniqueDocs.values())
-            .sort((a, b) => b.score - a.score);
+            .sort((a, b) => {
+                if (b.score !== a.score) return b.score - a.score;
+                const aDim = a.debug_info?.dimension_score || 0;
+                const bDim = b.debug_info?.dimension_score || 0;
+                if (Math.abs(aDim - bDim) > 0.05) return bDim - aDim;
+                const aPhrase = (a.debug_info?.spec_phrase_bonus || 0) + (a.debug_info?.struct_phrase_bonus || 0) + (a.debug_info?.meta_phrase_bonus || 0);
+                const bPhrase = (b.debug_info?.spec_phrase_bonus || 0) + (b.debug_info?.struct_phrase_bonus || 0) + (b.debug_info?.meta_phrase_bonus || 0);
+                if (aPhrase !== bPhrase) return bPhrase - aPhrase;
+                const aCluster = a.debug_info?.cluster_match_bonus || 0;
+                const bCluster = b.debug_info?.cluster_match_bonus || 0;
+                return bCluster - aCluster;
+            });
 
         // Slice pagination *early* to drop massive text objects to garbage collector
         const paginated = sortedDocs.slice(offset, offset + limit);

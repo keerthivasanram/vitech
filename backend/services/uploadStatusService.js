@@ -75,12 +75,13 @@ async function upsertUploadStatus(jobId, updates = {}) {
 
     const now = Date.now();
     const status = normalizeStatus(updates.status);
+    const newProgress = Math.max(0, Math.min(100, Number(updates.progress) || 0));
+    const isTerminal = status === 'completed' || status === 'failed';
 
     // Build the $set payload (only fields explicitly provided)
     const payload = {
         updated_at: now,
-        status,
-        progress: Math.max(0, Math.min(100, Number(updates.progress) || 0))
+        status
     };
 
     if (updates.fileName  !== undefined) payload.name    = updates.fileName;
@@ -88,6 +89,7 @@ async function upsertUploadStatus(jobId, updates = {}) {
     if (updates.fileName  !== undefined) payload.type    = classifyType(updates.fileName);
     if (updates.client    !== undefined) payload.client  = updates.client;
     if (updates.project   !== undefined) payload.project = updates.project;
+    if (updates.folder_id !== undefined) payload.folder_id = updates.folder_id || null;
     if (updates.phase     !== undefined) payload.phase   = updates.phase;
     if (updates.error     !== undefined) payload.error   = updates.error || null;
 
@@ -110,12 +112,20 @@ async function upsertUploadStatus(jobId, updates = {}) {
         );
     }
 
+    // Terminal states force-set progress (100% on completion/failure).
+    // Intermediate updates use $max so out-of-order callbacks can never regress
+    // a higher progress value back down — e.g. a slow "phase: chunks-stored (70)"
+    // arriving after "phase: embedding (95)" would otherwise undo real progress.
+    const updateOp = { $set: payload, $setOnInsert: { id: jobId, created_at: now } };
+    if (isTerminal) {
+        payload.progress = 100;
+    } else {
+        updateOp.$max = { progress: newProgress };
+    }
+
     await db.collection(COLLECTION).updateOne(
         { id: jobId },
-        {
-            $set:          payload,
-            $setOnInsert:  { id: jobId, created_at: now }
-        },
+        updateOp,
         { upsert: true }
     );
 }

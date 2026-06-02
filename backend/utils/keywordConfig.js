@@ -5,8 +5,8 @@
 
 const PRODUCT_MAP = {
     'PAINT BOOTH': [
-        'SPRAY BOOTH', 'PAINTING PLANT', 'PAINT SHOP', 'ENCLOSURE',
-        'AIRLESS SPRAY', 'WET TYPE BOOTH', 'DRY TYPE BOOTH',
+        'SPRAY BOOTH', 'PAINTING BOOTH', 'PAINTING PLANT', 'PAINT SHOP', 'ENCLOSURE',
+        'AIRLESS SPRAY', 'WET TYPE BOOTH', 'DRY TYPE BOOTH', 'WATER WALL BOOTH',
         'WATER CURTAIN BOOTH', 'SIDE DRAFT', 'CROSS DRAFT', 'DOWN DRAFT',
         'SIDE DRAUGHT', 'CROSS DRAUGHT', 'DOWN DRAUGHT',
         'WATER CURTAIN', 'PAPER FILTERS', 'BAFFLE', 'CIRCULATION PUMP'
@@ -196,5 +196,40 @@ function normalizeCompounds(query) {
     return q;
 }
 
+// Phrase modifiers — subtype/variant qualifiers that should be treated as
+// adjacent phrases (not split into separate tokens). Detected by parser as
+// a regex over the cleaned query; stored in intent.modifiers; used by the
+// scorer to boost chunks where the full phrase appears.
+const MODIFIER_PATTERNS = [
+    // Paint booth subtypes
+    { pattern: /\bdry\s+type\b/i,        phrase: 'dry type' },
+    { pattern: /\bwet\s+type\b/i,        phrase: 'wet type' },
+    { pattern: /\bside\s+draft\b/i,      phrase: 'side draft' },
+    { pattern: /\bcross\s+draft\b/i,     phrase: 'cross draft' },
+    { pattern: /\bdown\s+draft\b/i,      phrase: 'down draft' },
+    { pattern: /\bside\s+draught\b/i,    phrase: 'side draught' },
+    { pattern: /\bcross\s+draught\b/i,   phrase: 'cross draught' },
+    { pattern: /\bdown\s+draught\b/i,    phrase: 'down draught' },
+    { pattern: /\bwater\s+curtain\b/i,   phrase: 'water curtain' },
+    { pattern: /\bwater\s+wall\b/i,      phrase: 'water wall' },
+    { pattern: /\bwater\s+wash\b/i,      phrase: 'water wash' },
+    { pattern: /\bwater\s+spray\b/i,     phrase: 'water spray' },
+    { pattern: /\bwaterfall\b/i,         phrase: 'waterfall' },
+    { pattern: /\bairless\s+spray\b/i,   phrase: 'airless spray' },
+    { pattern: /\belectrostatic\b/i,     phrase: 'electrostatic' },
+    { pattern: /\bconveyo(?:r|u)?ised\b/i, phrase: 'conveyorised' },
+    { pattern: /\bbatch\s+type\b/i,      phrase: 'batch type' },
+    // Materials
+    { pattern: /\bstainless\s+steel\b/i, phrase: 'stainless steel' },
+    { pattern: /\bcarbon\s+steel\b/i,    phrase: 'carbon steel' },
+    { pattern: /\bmild\s+steel\b/i,      phrase: 'mild steel' },
+    // Drive / motor types
+    { pattern: /\bdirect\s+drive\b/i,    phrase: 'direct drive' },
+    { pattern: /\bbelt\s+drive\b/i,      phrase: 'belt drive' },
+    // Surface treatment
+    { pattern: /\bpowder\s+coating\b/i,  phrase: 'powder coating' },
+    { pattern: /\bhot\s+air\b/i,         phrase: 'hot air' },
+];
+
 module.exports = { PRODUCT_MAP, DOC_TYPES, COMPANY_LIST, EQUIPMENT_COMPANIONS,
-                   COMPOUND_EXPANSIONS, normalizeCompounds };
+                   COMPOUND_EXPANSIONS, MODIFIER_PATTERNS, normalizeCompounds };

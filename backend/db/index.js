@@ -34,6 +34,22 @@ const initDb = async () => {
 
         // Index: Chunks (Document ID, Text search on search_blob + chunk_text)
         await db.collection('chunks').createIndex({ document_id: 1 });
+        // Unique constraint: prevents duplicate chunk inserts when the same file is re-uploaded
+        // or when two workers race on the same document. Duplicate-key error (11000) is then
+        // caught and ignored cleanly in fileProcessor.js insertMany({ ordered: false }).
+        try {
+            await db.collection('chunks').createIndex(
+                { document_id: 1, chunk_index: 1 },
+                { unique: true, name: 'chunks_doc_idx_unique', background: true }
+            );
+        } catch (e) {
+            // If duplicate data already exists, dedupe first then retry on next startup.
+            if (e.code === 11000 || e.codeName === 'DuplicateKey') {
+                console.warn('[DB] Cannot create unique chunks index — duplicate (document_id, chunk_index) pairs exist. Run dedupe script.');
+            } else if (e.code !== 85) { // 85 = IndexAlreadyExists
+                console.warn('[DB] chunks unique index error:', e.message);
+            }
+        }
         try {
             await db.collection('chunks').createIndex(
                 { search_blob: 'text', chunk_text: 'text' },
@@ -66,6 +82,22 @@ const initDb = async () => {
         await db.collection('chunks').createIndex(
             { 'structured_rows.label': 1, 'structured_rows.value': 1 },
             { sparse: true, name: 'chunks_structured_rows', background: true }
+        );
+
+        // Phase 2: dim_index sparse indexes — one per role for fast range queries.
+        // Sparse so chunks without dim data don't bloat the index. Used by the new
+        // dimension-aware retrieval layer for queries like {'dim_index.height_mm': {$gte, $lte}}.
+        const DIM_ROLES = ['length', 'width', 'height', 'depth', 'diameter', 'thickness', 'radius'];
+        for (const role of DIM_ROLES) {
+            await db.collection('chunks').createIndex(
+                { [`dim_index.${role}_mm`]: 1 },
+                { sparse: true, background: true, name: `chunks_dim_${role}` }
+            );
+        }
+        // Compound index: role + value — supports $elemMatch on dimensions[]
+        await db.collection('chunks').createIndex(
+            { 'dimensions.role': 1, 'dimensions.value_mm': 1 },
+            { sparse: true, background: true, name: 'chunks_dimensions_role_value' }
         );
 
         // Index: Assets (CAD / IMAGE files — metadata only, no text content)
@@ -116,6 +148,24 @@ const initDb = async () => {
         await db.collection('doc_metadata').createIndex({ productName: 1 });
         await db.collection('doc_metadata').createIndex({ keywords: 1 });
         await db.collection('doc_metadata').createIndex({ updatedAt: -1 });
+
+        // Index: Folders (nested-folder tree per client+project; ancestors materialised path)
+        await db.collection('folders').createIndex({ client: 1, project: 1, parent_id: 1 });
+        await db.collection('folders').createIndex({ ancestors: 1 });
+        try {
+            await db.collection('folders').createIndex(
+                { client: 1, project: 1, parent_id: 1, name: 1 },
+                { unique: true, name: 'folders_sibling_unique' }
+            );
+        } catch (e) {
+            if (e.code !== 85 && e.code !== 11000) console.warn('[DB] folders unique index:', e.message);
+        }
+
+        // folder_id sparse indexes on file-bearing collections (file lives at project root when missing)
+        await db.collection('documents').createIndex({ folder_id: 1 }, { sparse: true, background: true });
+        await db.collection('assets').createIndex({ folder_id: 1 }, { sparse: true, background: true });
+        await db.collection('files').createIndex({ folder_id: 1 }, { sparse: true, background: true });
+        await db.collection('doc_metadata').createIndex({ folder_id: 1 }, { sparse: true, background: true });
 
         // Bootstrap Admin
         await bootstrapAdmin(db);

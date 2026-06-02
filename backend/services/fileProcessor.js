@@ -4,14 +4,74 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const axios = require('axios');
+const { ObjectId } = require('mongodb');
 
 const { getDb } = require('../db');
+
+// Convert a hex string to ObjectId; null/invalid → null. Used so a file uploaded into
+// a folder gets a real ObjectId folder_id (matches the folders collection), while
+// files uploaded at project root remain unstamped.
+function toFolderOid(v) {
+    if (!v) return null;
+    if (v instanceof ObjectId) return v;
+    if (typeof v === 'string' && v.length === 24 && /^[0-9a-fA-F]{24}$/.test(v)) {
+        try { return new ObjectId(v); } catch { return null; }
+    }
+    return null;
+}
 const { extractText } = require('../utils/documentExtractor');
 const { chunkText } = require('../utils/textChunker');
 const { getBulkEmbeddings, extractTables } = require('../utils/embeddingClient');
 const { parseDimensions } = require('./dimensionExtractor');
+const { extractDimensions } = require('./dimensionExtractor.v2');
 const { extractFormulas } = require('../utils/formulaExtractor');
 const { upsertUploadStatus } = require('./uploadStatusService');
+
+// ─── Phase 2: Dim Index Builders ──────────────────────────────────────────────
+
+/**
+ * Build the flat `dim_index` map from a v2 dimensions[] array. Each role's
+ * unique mm values are collected into an array, suitable for sparse indexed
+ * range queries (`{'dim_index.height_mm': {$gte: A, $lte: B}}`).
+ */
+function buildDimIndex(dimensions) {
+    const idx = {};
+    for (const d of dimensions || []) {
+        if (d.value_mm == null) continue;
+        const field = `${d.role}_mm`;
+        if (!idx[field]) idx[field] = [];
+        // Deduplicate per role; preserve insertion order
+        const rounded = Math.round(d.value_mm * 100) / 100;
+        if (!idx[field].includes(rounded)) idx[field].push(rounded);
+    }
+    return idx;
+}
+
+/**
+ * Build dim_signatures for text-form search backup. Includes:
+ *   - mm form for each value:        "4000mm", "2900mm", "225mm"
+ *   - role-tagged form:              "225mm dia", "2mm thk"
+ *   - canonical triple if L+W+H:     "4000x4000x2900"
+ */
+function buildDimSignatures(dimensions_v2, legacyDims) {
+    const sigs = new Set();
+    for (const d of dimensions_v2 || []) {
+        if (d.value_mm == null) continue;
+        const mm = Math.round(d.value_mm);
+        sigs.add(`${mm}mm`);
+        // Role-tagged form for diameter/thickness/etc.
+        if (d.role === 'diameter')    sigs.add(`${mm}mm dia`);
+        if (d.role === 'thickness')   sigs.add(`${mm}mm thk`);
+        if (d.role === 'depth')       sigs.add(`${mm}mm depth`);
+        if (d.role === 'height')      sigs.add(`${mm}mm height`);
+    }
+    // Legacy triple
+    if (legacyDims?.L && legacyDims?.W && legacyDims?.H) {
+        const tri = [legacyDims.L, legacyDims.W, legacyDims.H].map(v => Math.round(v * 1000)).join('x');
+        sigs.add(tri);
+    }
+    return [...sigs];
+}
 
 // ─── File-type Classification ─────────────────────────────────────────────────
 
@@ -66,7 +126,8 @@ async function isPythonOnline() {
  * @returns {Promise<{status:string, chunkCount?:number, embedded?:number, reason?:string}>}
  */
 async function processTextFile(filePath, metadata, progressCallback = async () => { }) {
-  const { fileName, client, year, productName, productSize, project, qn, keywords, originalId } = metadata;
+  const { fileName, client, year, productName, productSize, project, qn, keywords, originalId, folderId } = metadata;
+  const folderOid = toFolderOid(folderId);
   const db = getDb();
 
   await progressCallback(10, { phase: 'reading-file' });
@@ -148,8 +209,12 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
       formulas,
       keywords_extracted: allKeywords, // rename to avoid conflict with user keywords
       ...rawDimensions,
+      ...(folderOid ? { folder_id: folderOid } : {}),
       created_at: new Date()
     });
+  } else if (folderOid) {
+    // Re-populating an existing duplicate — stamp folder_id if provided
+    await db.collection('documents').updateOne({ _id: docId }, { $set: { folder_id: folderOid } });
   }
 
   // Write to dedicated doc_metadata collection
@@ -167,6 +232,7 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
         keywords: keywords ? (typeof keywords === 'string' ? keywords.split(/[\s,]+/).filter(Boolean) : keywords) : [],
         rawKeywords: keywords || '',
         type: 'TEXT',
+        ...(folderOid ? { folder_id: folderOid } : {}),
         updatedAt: new Date()
       }
     },
@@ -206,19 +272,36 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
           ...userKeywords
         ].join(' ').toLowerCase();
 
-        // Extract dimensions from THIS chunk's text specifically.
-        // Critical: do NOT use document-level dimensions here — they would be
-        // wrong for every chunk that doesn't contain the dimension string.
+        // Legacy dim extraction (kept for back-compat metadata.dimensions triple).
         const chunkDims = parseDimensions(text) || {};
         const chunkHasDims = !!(chunkDims.L || chunkDims.W || chunkDims.H);
 
+        // v2 dim extraction — multi-dim with explicit roles. Populates dimensions[]
+        // and dim_index for the new dimension-aware retrieval architecture (Phase 2).
+        const v2 = extractDimensions(text, { source: 'inline', minConfidence: 0.55 });
+        const dimensions_v2 = v2.dimensions;
+        const dim_index = buildDimIndex(dimensions_v2);
+        const hasAnyDim = chunkHasDims || dimensions_v2.length > 0;
+
+        // Per-role highest-confidence pick from v2 — used to back-fill the legacy
+        // metadata.dimensions.{length,width,height} triple. This makes single-axis-only
+        // files (e.g. "Width: 5m" alone, no L/H present) visible to the legacy retrieval
+        // path that filters on metadata.dimensions.width.
+        const pickRoleM = (role) => {
+            let best = null;
+            for (const d of dimensions_v2) {
+                if (d.role !== role) continue;
+                if (!best || (d.confidence || 0) > (best.confidence || 0)) best = d;
+            }
+            return best ? best.value_m : null;
+        };
+        const v2_length = pickRoleM('length');
+        const v2_width  = pickRoleM('width');
+        const v2_height = pickRoleM('height');
+
         // Pre-computed normalized dimension signatures for hybrid text matching.
-        // Stored in mm integers so search can find "1500mm" even if user typed "1.5m".
-        const dimSignatures = [];
-        if (chunkDims.L) dimSignatures.push(`${Math.round(chunkDims.L * 1000)}mm`);
-        if (chunkDims.W) dimSignatures.push(`${Math.round(chunkDims.W * 1000)}mm`);
-        if (chunkDims.H) dimSignatures.push(`${Math.round(chunkDims.H * 1000)}mm`);
-        if (dimSignatures.length > 1) dimSignatures.push([...dimSignatures].join('x'));
+        // Now sourced from v2 so all roles (diameter, thickness, etc.) are signed too.
+        const dimSignatures = buildDimSignatures(dimensions_v2, chunkDims);
 
         return {
           document_id: docId,
@@ -230,8 +313,12 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
           keywords,
           user_keywords: userKeywords,
           search_blob: [search_blob, ...dimSignatures].join(' '),
-          hasDimensions: chunkHasDims,
+          hasDimensions: hasAnyDim,
           dim_signatures: dimSignatures,
+          // NEW (Phase 2) — array of dimensions with roles + flat indexed values
+          dimensions: dimensions_v2,
+          dim_index: dim_index,
+          dim_extracted_version: 2,
           metadata: {
             company: companyMetadata,
             product: productCategory,
@@ -239,11 +326,11 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
             year: yearMetadata,
             project_no: project || '',
             type: metadataIntent.model || '',
-            hasDimensions: chunkHasDims,
+            hasDimensions: hasAnyDim,
             dimensions: {
-              length: chunkDims.L || null,
-              width: chunkDims.W || null,
-              height: chunkDims.H || null
+              length: chunkDims.L || v2_length || null,
+              width:  chunkDims.W || v2_width  || null,
+              height: chunkDims.H || v2_height || null
             }
           },
           ...(index === 0 && structuredRows.length > 0 ? { structured_rows: structuredRows } : {}),
@@ -271,7 +358,10 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
 
   // Vector embeddings — skip immediately if Python is offline
   let successfullyEmbedded = 0;
+  let embeddingStatus = 'skipped';   // 'completed' | 'partial' | 'failed' | 'skipped'
+  let embeddingError = null;
   if (await isPythonOnline()) {
+    embeddingStatus = 'completed';
     const BATCH = parseInt(config.batch_size) || 10;
     for (let i = 0; i < chunks.length; i += BATCH) {
       const batch = chunks.slice(i, i + BATCH);
@@ -284,6 +374,8 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
         console.error(`[EMBED_ERR] "${fileName}" batch ${i}:`, embedErr.message);
         _pythonOnline = false; // Mark offline so remaining batches are skipped
         _lastPythonCheck = Date.now();
+        embeddingStatus = successfullyEmbedded > 0 ? 'partial' : 'failed';
+        embeddingError = embedErr.message;
         break;
       }
     }
@@ -291,11 +383,32 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
     console.warn(`[EMBED_SKIP] Python service offline — text search still available for "${fileName}".`);
   }
 
+  // Stamp embedding state on the chunks themselves so search can tell which docs are
+  // truly indexed for semantic retrieval vs. text-only fallback. This is what fixes
+  // the "completed but no vector match" silent failure.
+  try {
+    if (chunks.length > 0) {
+      await db.collection('chunks').updateMany(
+        { document_id: docId },
+        { $set: {
+            embedding_status: embeddingStatus,
+            embedded_count: successfullyEmbedded,
+            embedded_total: chunks.length
+        }}
+      );
+    }
+  } catch (markErr) {
+    console.warn(`[EMBED_MARK_ERR] "${fileName}":`, markErr.message);
+  }
+
   // Write final structured data into the `files` collection
   if (originalId) {
     await upsertUploadStatus(originalId, {
       status: 'completed',
-      phase: 'completed',
+      phase: embeddingStatus === 'completed' ? 'completed'
+           : embeddingStatus === 'partial'   ? 'completed (text + partial vectors)'
+           : embeddingStatus === 'failed'    ? 'completed (text-only — embeddings failed)'
+           :                                    'completed (text-only — embedder offline)',
       progress: 100,
       fileName,
       filePath,
@@ -305,6 +418,8 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
       productName,
       productSize,
       keywords,
+      folder_id: folderOid,
+      error: embeddingError,
       extracted_text: extractedText.slice(0, 2000), // short preview only — full text lives in chunks
       dimensions: dimensionsArray,
       formulas,
@@ -329,7 +444,8 @@ async function processTextFile(filePath, metadata, progressCallback = async () =
  * @returns {Promise<{status:string, type?:string, reason?:string}>}
  */
 async function processMetadataOnly(filePath, metadata, progressCallback = async () => { }) {
-  const { fileName, client, year, productName, productSize, project, keywords, description, originalId } = metadata;
+  const { fileName, client, year, productName, productSize, project, keywords, description, originalId, folderId } = metadata;
+  const folderOid = toFolderOid(folderId);
   const db = getDb();
   const fileType = getFileType(fileName); // 'CAD' or 'IMAGE'
   const stats = fs.statSync(filePath);
@@ -357,6 +473,7 @@ async function processMetadataOnly(filePath, metadata, progressCallback = async 
     filePath,
     type: fileType,   // 'CAD' or 'IMAGE'
     originalId,
+    ...(folderOid ? { folder_id: folderOid } : {}),
     metadata: {
       client: client || 'Unknown',
       project: project || 'Internal',
@@ -398,6 +515,7 @@ async function processMetadataOnly(filePath, metadata, progressCallback = async 
         keywords: keywords ? (typeof keywords === 'string' ? keywords.split(/[\s,]+/).filter(Boolean) : keywords) : [],
         rawKeywords: keywords || '',
         type: fileType,
+        ...(folderOid ? { folder_id: folderOid } : {}),
         updatedAt: new Date()
       }
     },
@@ -418,6 +536,7 @@ async function processMetadataOnly(filePath, metadata, progressCallback = async 
       productName,
       productSize,
       keywords,
+      folder_id: folderOid,
       // No text extraction for images/CAD — metadata only
       extracted_text: null,
       dimensions: [],

@@ -127,6 +127,12 @@ app.use(cors({
         callback(null, false);
     },
     credentials: true,
+    // Without an explicit methods array, the cors middleware defaults to
+    // GET,HEAD,PUT,POST — which silently blocks DELETE / PATCH preflights
+    // when the request comes through ngrok (cross-origin). That made admin
+    // file/client/project deletion fail for remote users while working
+    // fine on localhost (same-origin bypasses CORS entirely).
+    methods: ['GET', 'HEAD', 'PUT', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning']
 }));
 app.use(helmet({
@@ -174,10 +180,12 @@ const clientsRouter = require('./routes/clients');
 const projectsRouter = require('./routes/projects');
 const authRouter = require('./routes/auth');
 const filesRouter = require('./routes/files');
+const foldersRouter = require('./routes/folders');
 
 app.use('/api/auth', authRouter);
 app.use('/api/upload', protect, uploadRouter);
 app.use('/api/files', protect, filesRouter);
+app.use('/api/folders', protect, foldersRouter);
 app.use('/api/semantic-search', protect, searchRouter);
 app.use('/api/admin', protect, adminOnly, adminRouter);
 app.use('/api/settings', protect, adminOnly, settingsRouter);

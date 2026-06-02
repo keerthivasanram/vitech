@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react'
 import {
-    Shield, Cpu, Search,
+    Shield, Search,
     HardDrive, Save, RefreshCcw, Activity, Trash2,
-    CheckCircle2, AlertCircle, Server, Zap, Layers, Binary,
+    CheckCircle2, AlertCircle, Server, Zap, Layers,
     Info, AlertTriangle, Eye, EyeOff, ShieldAlert,
-    Key, FileText, Sliders, Database, FolderOpen
+    Key, FileText, Sliders, Database
 } from 'lucide-react'
 import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig'
 
@@ -89,11 +89,10 @@ const StatChip = ({ label, value, tone = 'slate' }) => {
 // ─── Sidebar nav config ────────────────────────────────────────────────────────
 
 const TABS = [
-    { id: 'general',    label: 'General',    sub: 'Workspace & storage',   icon: Server    },
-    { id: 'ai',         label: 'AI Model',   sub: 'Inference & embeddings', icon: Cpu       },
-    { id: 'search',     label: 'Search',     sub: 'Retrieval & ranking',    icon: Search    },
-    { id: 'processing', label: 'Pipeline',   sub: 'Queue & chunking',       icon: Sliders   },
-    { id: 'security',   label: 'Security',   sub: 'Keys & access limits',   icon: Shield    },
+    { id: 'general',    label: 'General',    sub: 'Workspace & uploads',   icon: Server    },
+    { id: 'search',     label: 'Search',     sub: 'Search modes',           icon: Search    },
+    { id: 'processing', label: 'Pipeline',   sub: 'Ingestion behaviour',    icon: Sliders   },
+    { id: 'security',   label: 'Security',   sub: 'Access & retention',     icon: Shield    },
     { id: 'danger',     label: 'Danger Zone',sub: 'Irreversible actions',   icon: Trash2    },
 ]
 
@@ -280,8 +279,7 @@ const SettingsPage = () => {
             </div>
 
             {/* Stats strip */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <StatChip label="LLM Engine"  value={monitoring.llmStatus || 'Unknown'} tone={monitoring.llmStatus === 'Active' ? 'green' : 'red'} />
+            <div className="grid grid-cols-3 gap-4">
                 <StatChip label="Failed Jobs" value={monitoring.failedJobsCount ?? 0}   tone={healthTone} />
                 <StatChip label="Documents"   value={monitoring.documents ?? '-'} />
                 <StatChip label="Chunks"      value={monitoring.chunks ?? '-'} />
@@ -323,22 +321,9 @@ const SettingsPage = () => {
                     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden mt-4 shadow-sm">
                         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
                             <p className="text-[10px] font-medium uppercase tracking-widest text-slate-400">System Status</p>
-                            <Activity className={`w-3.5 h-3.5 ${monitoring.llmStatus === 'Active' ? 'text-primary animate-pulse' : 'text-slate-300'}`} />
+                            <Activity className="w-3.5 h-3.5 text-primary animate-pulse" />
                         </div>
                         <div className="p-4 space-y-3">
-                            <div className="flex items-center justify-between">
-                                <span className="text-xs text-slate-500">LLM Engine</span>
-                                <span className={`flex items-center gap-1.5 text-xs font-medium ${monitoring.llmStatus === 'Active' ? 'text-green-600' : 'text-red-500'}`}>
-                                    <span className={`w-1.5 h-1.5 rounded-full ${monitoring.llmStatus === 'Active' ? 'bg-green-500 animate-pulse' : 'bg-red-400'}`} />
-                                    {monitoring.llmStatus || 'Active'}
-                                </span>
-                            </div>
-                            <div className="flex items-center justify-between">
-                                <span className="text-xs text-slate-500">Vector DB</span>
-                                <span className="flex items-center gap-1.5 text-xs text-green-600 font-medium">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-green-500" />Synced
-                                </span>
-                            </div>
                             <div className="flex items-center justify-between">
                                 <span className="text-xs text-slate-500">Failed Jobs</span>
                                 <span className={`text-xs font-medium ${(monitoring.failedJobsCount || 0) > 0 ? 'text-red-500' : 'text-slate-400'}`}>
@@ -378,18 +363,9 @@ const SettingsPage = () => {
 
                             <SectionCard>
                                 <SectionTitle title="Workspace Identity" desc="Branding and instance configuration" />
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                                    <div>
-                                        <FieldLabel tip="Display name shown across the platform.">Workspace Name</FieldLabel>
-                                        <Input value={settings.workspace_name || ''} onChange={e => set('workspace_name', e.target.value)} placeholder="e.g. Vitech Intelligence" />
-                                    </div>
-                                    <div>
-                                        <FieldLabel tip="Absolute server path scanned during bulk ingestion.">
-                                            <FolderOpen className="w-3 h-3 mr-1" />
-                                            Data Storage Path
-                                        </FieldLabel>
-                                        <Input value={settings.data_storage_path || ''} onChange={e => set('data_storage_path', e.target.value)} placeholder="e.g. C:/Data/Documents" />
-                                    </div>
+                                <div>
+                                    <FieldLabel tip="Display name shown across the platform.">Workspace Name</FieldLabel>
+                                    <Input value={settings.workspace_name || ''} onChange={e => set('workspace_name', e.target.value)} placeholder="e.g. Vitech Intelligence" />
                                 </div>
                             </SectionCard>
 
@@ -462,164 +438,20 @@ const SettingsPage = () => {
                         </div>
                     )}
 
-                    {/* ── AI MODEL ── */}
-                    {activeTab === 'ai' && (
-                        <div className="space-y-5 animate-fade-in">
-                            <div className="mb-2">
-                                <h2 className="text-base font-semibold text-slate-900">AI Model Settings</h2>
-                                <p className="text-xs text-slate-500 mt-0.5">Inference engine, embedding model, and generation parameters</p>
-                            </div>
-
-                            <SectionCard>
-                                <SectionTitle title="Model Configuration" desc="Inference engine and vector embedding backend" />
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                                    <div>
-                                        <FieldLabel tip="Local LLM runs on your hardware. API model uses an external provider.">Model Type</FieldLabel>
-                                        <Select value={settings.ai_model_type || 'Local LLM'} onChange={e => set('ai_model_type', e.target.value)}>
-                                            <option value="Local LLM">Local LLM (Ollama - Private)</option>
-                                            <option value="API Model">API Model (OpenAI / Claude)</option>
-                                        </Select>
-                                    </div>
-                                    <div>
-                                        <FieldLabel tip="The embedding model used to vectorise and index documents.">Embedding Model</FieldLabel>
-                                        <Select value={settings.embedding_model || 'bge-large-en'} onChange={e => set('embedding_model', e.target.value)}>
-                                            <option value="bge-large-en">BGE Large EN (768D - Default)</option>
-                                            <option value="text-embedding-3-small">OpenAI 3-Small (1536D)</option>
-                                            <option value="text-embedding-3-large">OpenAI 3-Large (3072D)</option>
-                                        </Select>
-                                    </div>
-                                    {settings.ai_model_type === 'API Model' && (
-                                        <div className="md:col-span-2">
-                                            <FieldLabel tip="Base URL for the external model API.">API Endpoint</FieldLabel>
-                                            <Input
-                                                value={settings.ai_api_endpoint || ''}
-                                                onChange={e => set('ai_api_endpoint', e.target.value)}
-                                                placeholder="https://api.openai.com/v1"
-                                            />
-                                        </div>
-                                    )}
-                                </div>
-                            </SectionCard>
-
-                            <SectionCard>
-                                <SectionTitle title="Response Behaviour" desc="Tone and factual adherence of generated answers" />
-                                <div className="grid grid-cols-3 gap-4">
-                                    {[
-                                        { mode: 'Precise',  desc: 'Strict facts, low creativity',  temp: '0.1-0.3' },
-                                        { mode: 'Balanced', desc: 'Good mix of accuracy and flow',  temp: '0.5-0.7' },
-                                        { mode: 'Creative', desc: 'More diverse, expressive output', temp: '0.8-1.0' },
-                                    ].map(({ mode, desc, temp }) => {
-                                        const active = settings.ai_response_mode === mode
-                                        return (
-                                            <button
-                                                key={mode} type="button"
-                                                onClick={() => set('ai_response_mode', mode)}
-                                                className={`p-4 rounded-xl border-2 transition-all duration-150 text-left group ${
-                                                    active
-                                                        ? 'border-primary/40 bg-primary/5 shadow-md shadow-primary/10'
-                                                        : 'border-slate-200 bg-white hover:border-primary/20 hover:bg-primary/5 hover:shadow-md hover:shadow-primary/5'
-                                                }`}
-                                            >
-                                                <div className={`w-2 h-2 rounded-full mb-3 ${active ? 'bg-primary' : 'bg-slate-300'}`} />
-                                                <p className={`text-xs font-medium ${active ? 'text-primary' : 'text-slate-500'}`}>{mode}</p>
-                                                <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">{desc}</p>
-                                                <p className={`text-[11px] mt-2 ${active ? 'text-primary/60' : 'text-slate-400'}`}>Temp {temp}</p>
-                                            </button>
-                                        )
-                                    })}
-                                </div>
-                            </SectionCard>
-
-                            <SectionCard>
-                                <SectionTitle title="Generation Parameters" desc="Token budget and randomness controls" />
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                                    <div className="space-y-3">
-                                        <div className="flex justify-between items-center">
-                                            <FieldLabel tip="Higher = more random responses. Lower = more deterministic.">Temperature</FieldLabel>
-                                            <span className="text-sm font-black text-primary tabular-nums">{settings.ai_temperature || '0.7'}</span>
-                                        </div>
-                                        <input
-                                            type="range" min="0" max="1" step="0.1"
-                                            value={settings.ai_temperature || 0.7}
-                                            onChange={e => set('ai_temperature', e.target.value)}
-                                            className="w-full h-1.5 bg-slate-200 rounded-full appearance-none cursor-pointer accent-primary"
-                                        />
-                                        <div className="flex justify-between text-[8px] font-bold text-slate-400 uppercase">
-                                            <span>Precise</span><span>Balanced</span><span>Creative</span>
-                                        </div>
-                                    </div>
-                                    <div className="space-y-3">
-                                        <div className="flex justify-between items-center">
-                                            <FieldLabel tip="Maximum number of tokens in a single generated response.">Max Tokens</FieldLabel>
-                                            <span className="text-sm font-black text-primary tabular-nums">{settings.ai_max_tokens || '2048'}</span>
-                                        </div>
-                                        <input
-                                            type="range" min="128" max="8192" step="128"
-                                            value={settings.ai_max_tokens || 2048}
-                                            onChange={e => set('ai_max_tokens', e.target.value)}
-                                            className="w-full h-1.5 bg-slate-200 rounded-full appearance-none cursor-pointer accent-primary"
-                                        />
-                                        <div className="flex justify-between text-[8px] font-bold text-slate-400 uppercase">
-                                            <span>128</span><span>4096</span><span>8192</span>
-                                        </div>
-                                    </div>
-                                </div>
-                            </SectionCard>
-                        </div>
-                    )}
-
                     {/* ── SEARCH ── */}
                     {activeTab === 'search' && (
                         <div className="space-y-5 animate-fade-in">
                             <div className="mb-2">
-                                <h2 className="text-base font-semibold text-slate-900">Search & Retrieval</h2>
-                                <p className="text-xs text-slate-500 mt-0.5">Precision, ranking strategy, and chunking parameters</p>
+                                <h2 className="text-base font-semibold text-slate-900">Search</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">Choose which retrieval strategies are active</p>
                             </div>
-
-                            <SectionCard>
-                                <SectionTitle title="Retrieval Parameters" desc="How many results to fetch and how relevant they must be" />
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                                    <div>
-                                        <FieldLabel tip="Number of top-scoring chunks passed to the model as context.">Top-K Results</FieldLabel>
-                                        <Input type="number" min="1" max="50" value={settings.search_top_k || '5'} onChange={e => set('search_top_k', e.target.value)} />
-                                    </div>
-                                    <div>
-                                        <FieldLabel tip="Minimum similarity score (0-1) for a result to qualify.">Similarity Threshold</FieldLabel>
-                                        <div className="flex items-center gap-4 bg-slate-50 border border-slate-200 px-4 py-3 rounded-lg">
-                                            <input
-                                                type="range" min="0" max="1" step="0.01"
-                                                value={settings.search_similarity_threshold || 0.7}
-                                                onChange={e => set('search_similarity_threshold', e.target.value)}
-                                                className="flex-1 h-1.5 bg-slate-200 rounded-full appearance-none cursor-pointer accent-primary"
-                                            />
-                                            <span className="text-sm font-medium text-slate-900 w-10 text-right tabular-nums">
-                                                {settings.search_similarity_threshold || '0.70'}
-                                            </span>
-                                        </div>
-                                    </div>
-                                </div>
-                            </SectionCard>
-
-                            <SectionCard>
-                                <SectionTitle title="Chunking Strategy" desc="How documents are split into indexed fragments" />
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                                    <div>
-                                        <FieldLabel tip="Target character length per chunk. Larger chunks hold more context.">Chunk Size (chars)</FieldLabel>
-                                        <Input type="number" min="100" max="5000" value={settings.chunk_size || '500'} onChange={e => set('chunk_size', e.target.value)} />
-                                    </div>
-                                    <div>
-                                        <FieldLabel tip="Characters shared between adjacent chunks to preserve sentence boundaries.">Chunk Overlap (chars)</FieldLabel>
-                                        <Input type="number" min="0" max="500" value={settings.chunk_overlap || '50'} onChange={e => set('chunk_overlap', e.target.value)} />
-                                    </div>
-                                </div>
-                            </SectionCard>
 
                             <SectionCard>
                                 <SectionTitle title="Search Modes" desc="Enable one or more retrieval strategies" />
                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                                     {[
-                                        { id: 'search_semantic_enabled', label: 'Semantic',  icon: Cpu,    desc: 'Vector-based meaning match' },
-                                        { id: 'search_keyword_enabled',  label: 'Keyword',   icon: Binary, desc: 'Exact term matching' },
+                                        { id: 'search_semantic_enabled', label: 'Semantic',  icon: Search, desc: 'Meaning-based match' },
+                                        { id: 'search_keyword_enabled',  label: 'Keyword',   icon: Search, desc: 'Exact term matching' },
                                         { id: 'hybrid_toggle',           label: 'Hybrid',    icon: Zap,    desc: 'Combines both strategies' },
                                     ].map(m => {
                                         const on = settings[m.id] === 'true'
@@ -649,25 +481,8 @@ const SettingsPage = () => {
                         <div className="space-y-5 animate-fade-in">
                             <div className="mb-2">
                                 <h2 className="text-base font-semibold text-slate-900">Processing Pipeline</h2>
-                                <p className="text-xs text-slate-500 mt-0.5">Queue concurrency, batch configuration, and ingestion behaviour</p>
+                                <p className="text-xs text-slate-500 mt-0.5">Ingestion behaviour for uploaded files</p>
                             </div>
-
-                            <SectionCard>
-                                <SectionTitle title="Queue Configuration" desc="Throughput and re-ingestion strategy" />
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                                    <div>
-                                        <FieldLabel tip="Number of document chunks processed per embedding batch.">Embedding Batch Size</FieldLabel>
-                                        <Input type="number" min="1" max="200" value={settings.batch_size || '10'} onChange={e => set('batch_size', e.target.value)} />
-                                    </div>
-                                    <div>
-                                        <FieldLabel tip="Whether to reprocess all files or only newly added ones on a re-scan.">Reprocess Strategy</FieldLabel>
-                                        <Select value={settings.processing_reprocess_strategy || 'New Documents Only'} onChange={e => set('processing_reprocess_strategy', e.target.value)}>
-                                            <option value="New Documents Only">New Documents Only</option>
-                                            <option value="All Documents">All Documents (Full Refresh)</option>
-                                        </Select>
-                                    </div>
-                                </div>
-                            </SectionCard>
 
                             <SectionCard>
                                 <SectionTitle title="Pipeline Controls" desc="Feature flags for ingestion sub-systems" />
@@ -731,36 +546,30 @@ const SettingsPage = () => {
                             </SectionCard>
 
                             <SectionCard>
-                                <SectionTitle title="Authentication" desc="API key and request rate control" />
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                                    <div>
-                                        <FieldLabel tip="Used to authenticate backend API requests.">
-                                            <Key className="w-3 h-3 mr-1" /> Master API Key
-                                        </FieldLabel>
-                                        <div className="relative">
-                                            <Input
-                                                type={showApiKey ? 'text' : 'password'}
-                                                value={settings.security_api_key || ''}
-                                                onChange={e => set('security_api_key', e.target.value)}
-                                                placeholder="vt_..."
-                                                className="pr-10"
-                                            />
-                                            {showApiKey
-                                                ? <EyeOff onClick={() => setShowApiKey(false)} className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-primary cursor-pointer" />
-                                                : <Eye    onClick={() => setShowApiKey(true)}  className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 cursor-pointer hover:text-slate-600" />
-                                            }
-                                        </div>
-                                        <button
-                                            type="button" onClick={generateApiKey}
-                                            className="mt-2 text-xs text-primary hover:text-primary-hover transition-colors"
-                                        >
-                                            + Generate new key
-                                        </button>
+                                <SectionTitle title="Authentication" desc="Master API key for backend access" />
+                                <div className="max-w-md">
+                                    <FieldLabel tip="Used to authenticate backend API requests.">
+                                        <Key className="w-3 h-3 mr-1" /> Master API Key
+                                    </FieldLabel>
+                                    <div className="relative">
+                                        <Input
+                                            type={showApiKey ? 'text' : 'password'}
+                                            value={settings.security_api_key || ''}
+                                            onChange={e => set('security_api_key', e.target.value)}
+                                            placeholder="vt_..."
+                                            className="pr-10"
+                                        />
+                                        {showApiKey
+                                            ? <EyeOff onClick={() => setShowApiKey(false)} className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-primary cursor-pointer" />
+                                            : <Eye    onClick={() => setShowApiKey(true)}  className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 cursor-pointer hover:text-slate-600" />
+                                        }
                                     </div>
-                                    <div>
-                                        <FieldLabel tip="Max API requests allowed per minute per IP address.">Rate Limit (req / min)</FieldLabel>
-                                        <Input type="number" min="1" max="1000" value={settings.security_rate_limit || '60'} onChange={e => set('security_rate_limit', e.target.value)} />
-                                    </div>
+                                    <button
+                                        type="button" onClick={generateApiKey}
+                                        className="mt-2 text-xs text-primary hover:text-primary-hover transition-colors"
+                                    >
+                                        + Generate new key
+                                    </button>
                                 </div>
                             </SectionCard>
 

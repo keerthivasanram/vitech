@@ -80,8 +80,8 @@ export const Sidebar = ({ isOpen }) => {
 
                 <SectionDivider />
 
-                <NavItem icon={Users}        label="Clients"  active={path === '/clients'}  onClick={() => navigate('/clients')} />
-                <NavItem icon={FolderKanban} label="Projects" active={path === '/projects'} onClick={() => navigate('/projects')} />
+                <NavItem icon={Users}        label="Clients"  active={path.startsWith('/clients')}  onClick={() => navigate('/clients')} />
+                <NavItem icon={FolderKanban} label="Projects" active={path.startsWith('/projects')} onClick={() => navigate('/projects')} />
 
                 {isAdmin && (
                     <NavItem icon={ShieldCheck} label="Admin" active={path === '/admin'} onClick={() => navigate('/admin')} />

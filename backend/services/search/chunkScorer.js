@@ -3,6 +3,114 @@
 const { parseDimensions } = require('../dimensionExtractor');
 const { compareAxis } = require('./searchUtils');
 
+// Returns the SET of real query keywords (excludes numbers, units, axis labels).
+// Mirrors the filter used by the top-5 precision cap in resultMapper.js so the
+// "real keyword" definition is consistent across the pipeline.
+function realKeywordsFrom(words) {
+    return (words || []).filter(w => {
+        if (!w || w.length < 2) return false;
+        if (/^\d/.test(w)) return false;                            // 2000, 10mm
+        if (/^(mm|cm|m|kw|hp|cfm|kg|ton|tonne|rpm|bar|psi)$/i.test(w)) return false;
+        if (/^[lwhd]$/i.test(w)) return false;                       // axis labels
+        return true;
+    }).map(w => w.toLowerCase());
+}
+
+/**
+ * Cluster-match bonus — the dominant ranking signal.
+ *
+ * Returns a large additive bonus when the user's REAL keywords (no numbers/units)
+ * appear together in the chunk. Files with 100% coverage clustered in one paragraph
+ * (~200 chars) win the top rank; scattered-mention files get little or nothing.
+ *
+ * Tier table:
+ *   coverage=100% & span <= 50  chars → 40 (same sentence)
+ *   coverage=100% & span <= 200 chars → 30 (same paragraph — TOP TIER)
+ *   coverage=100% & span <= 600 chars → 18 (same section)
+ *   coverage=100% & span >  600 chars →  8 (scattered in chunk)
+ *   coverage≥75%  & span <= 200 chars → 15
+ *   coverage≥75%  & span <= 600 chars →  8
+ *   coverage 50-74% & span <= 200    →  5
+ *   otherwise                         →  0
+ *
+ * @param {string} chunkText  - lowercased chunk text
+ * @param {string[]} realKws  - real query keywords (already filtered)
+ * @returns {number}          - 0 to 40
+ */
+function clusterMatchBonus(chunkText, realKws) {
+    if (!chunkText || !realKws || realKws.length < 2) return 0;
+
+    const positions = realKws
+        .map(kw => chunkText.indexOf(kw))
+        .filter(p => p >= 0);
+    const coverage = positions.length / realKws.length;
+    if (coverage < 0.5) return 0;
+
+    const span = positions.length >= 2
+        ? Math.max(...positions) - Math.min(...positions)
+        : 0;
+
+    if (coverage === 1.0) {
+        if (span <= 50)  return 40;
+        if (span <= 200) return 30;
+        if (span <= 600) return 18;
+        return 8;
+    }
+    if (coverage >= 0.75) {
+        if (span <= 200) return 15;
+        if (span <= 600) return 8;
+        return 0;
+    }
+    // 50 – 74%
+    if (span <= 200) return 5;
+    return 0;
+}
+
+// Spec phrase bonus — chunk_text contains the user's residual phrase as a substring.
+// The "residual phrase" is what's left after stripping the product, modifier, and dim
+// tokens from the query. For "paint booth activated carbon chamber" → residual phrase
+// is "activated carbon chamber". A file's chunk containing that exact phrase as a
+// substring is a much stronger signal than chunks where those words appear scattered.
+function specPhraseBonus(chunkText, specPhrases) {
+    if (!chunkText || !Array.isArray(specPhrases) || specPhrases.length === 0) return 0;
+    let bonus = 0;
+    for (const p of specPhrases) {
+        if (p && chunkText.includes(p)) bonus += 30;
+    }
+    return Math.min(bonus, 45);
+}
+
+// Structured-row phrase bonus — phrase appears in a structured_rows label OR value.
+// This is the strongest non-product signal: structured_rows is the doc's curated spec
+// table, extracted via pdfplumber from explicit 2-column tables. If the user's spec
+// phrase appears there, the file authoritatively describes that equipment/component.
+function structPhraseBonus(structuredRows, specPhrases) {
+    if (!Array.isArray(structuredRows) || !Array.isArray(specPhrases) || specPhrases.length === 0) return 0;
+    let bonus = 0;
+    for (const row of structuredRows) {
+        const text = ((row.label || '') + ' ' + (row.value || '')).toLowerCase();
+        for (const p of specPhrases) {
+            if (p && text.includes(p)) { bonus += 45; break; }
+        }
+    }
+    return Math.min(bonus, 60);
+}
+
+// Returns a strong bonus when the chunk contains a sub-type modifier phrase
+// (e.g. "dry type", "stainless steel"). The modifier is a phrase the parser captured
+// atomically; if the chunk has it adjacent, the chunk is a much more specific match
+// than a chunk that merely contains the product term ("paint booth") generically.
+//   1 modifier present   → +25
+//   2+ modifiers present → +25 each, capped at +40
+function modifierMatchBonus(chunkText, modifiers) {
+    if (!chunkText || !Array.isArray(modifiers) || modifiers.length === 0) return 0;
+    let bonus = 0;
+    for (const mod of modifiers) {
+        if (chunkText.includes(mod.toLowerCase())) bonus += 25;
+    }
+    return Math.min(bonus, 40);
+}
+
 // Returns a proximity bonus [0, 4] based on how close the matched keywords are within the chunk.
 // Smaller span = higher bonus. Only meaningful when ≥2 keywords are present in the chunk.
 function proximityBonus(text, keywords) {
@@ -18,11 +126,16 @@ function proximityBonus(text, keywords) {
     return 0.5;
 }
 
-// Detects if the query dimensions appear as a CONTINUOUS sequence in the chunk text
-// (e.g. "4m x 4m x 2.5m", "4000 x 4000 x 2500", "4×4×2.5"). This is what distinguishes
-// a chunk that *literally* states the queried dimensions together from a chunk that
-// happens to contain those numbers scattered across unrelated specifications.
-// Returns [0, 5]: 5.0 = exact continuous sequence, 3.0 = within 50 chars, 0 = scattered or absent.
+// Detects if the query dimensions appear as a CONTINUOUS sequence in the chunk text.
+// Supports multiple real-world formats:
+//   "4m x 4m x 2.5m"
+//   "4000 x 4000 x 2500"
+//   "4×4×2.5"
+//   "4m (L) X 4m (D) X 2.5m (H)"              ← labeled form (common in spec sheets)
+//   "4.00 (L) x 4.00 (d) x 2.9 meters (h)"   ← labeled + verbose unit
+// Distinguishes a chunk that LITERALLY states the queried dimensions together from a
+// chunk that happens to contain those numbers scattered across unrelated specs.
+// Returns [0, 5]: 5.0 = exact continuous sequence; 3.0 = within 50 chars; 0 = absent.
 function dimensionSequenceBonus(chunkText, intent) {
     if (!intent.dimensions) return 0;
     const text = (chunkText || '').toLowerCase();
@@ -33,22 +146,26 @@ function dimensionSequenceBonus(chunkText, intent) {
         .filter(v => v != null && v !== undefined);
     if (dims.length < 2) return 0;
 
-    // Build separator: optional whitespace + (x|×|*|by) + optional whitespace
-    const sep = '\\s*[x×X*]\\s*';
+    // Per-value pattern: digits + optional decimal, optional unit (m/mm/cm/meters),
+    // and optional axis label in parentheses like "(L)", "(D)", "(W)", "(H)", "(d)", "(h)".
+    // The axis label is what we need to accept to handle "4m (L) X 4m (D) X 2.5m (H)".
+    const unitPart  = '\\s*(?:mm|cm|meters?|meter|m)?';
+    const labelPart = '\\s*(?:\\(\\s*[lwhdLWHD]\\s*\\))?';
 
-    // Pattern 1: meter form (each dim optionally followed by "m" / "mm" / unit)
-    //   e.g. "4m x 4m x 2.5m"  or  "4 x 4 x 2.5 m"
+    // Separator between values: optional space + x/×/* + optional space + optional leading axis label.
+    // Allowing a label AFTER the x covers "x (L) 4" if anyone writes it that way.
+    const sep = '\\s*[x×X*]\\s*(?:\\(\\s*[lwhdLWHD]\\s*\\)\\s*)?';
+
+    // Meter form
     const mParts = dims.map(d => {
-        // Allow exact value or ±2% variation, with optional m suffix
         const safe = String(d).replace(/\./g, '\\.');
-        return `${safe}\\s*m?`;
+        return `${safe}${unitPart}${labelPart}`;
     });
-    const mRegex = new RegExp('\\b' + mParts.join(sep) + '\\b', 'i');
+    const mRegex = new RegExp('(^|[^\\d.])' + mParts.join(sep), 'i');
 
-    // Pattern 2: millimeter form
-    //   e.g. "4000 x 4000 x 2500"  or  "4000mm x 4000mm x 2500mm"
-    const mmParts = dims.map(d => `${Math.round(d * 1000)}\\s*(?:mm)?`);
-    const mmRegex = new RegExp('\\b' + mmParts.join(sep) + '\\b', 'i');
+    // Millimeter form (no labels typically — values like 4000 x 4000 x 2500)
+    const mmParts = dims.map(d => `${Math.round(d * 1000)}\\s*(?:mm)?${labelPart}`);
+    const mmRegex = new RegExp('(^|[^\\d.])' + mmParts.join(sep), 'i');
 
     if (mRegex.test(text) || mmRegex.test(text)) return 5.0;
 
@@ -73,10 +190,36 @@ function dimensionSequenceBonus(chunkText, intent) {
 }
 
 /**
+ * Root-match bonus — promotes chunks containing the query's ROOT keyword (first
+ * non-numeric text token, classified as product/client/generic by the parser).
+ *
+ *   filename contains root (or synonym) → +25  (filenames are highest signal —
+ *                                                files are usually named after their primary product/client)
+ *   chunk_text contains root             → +15
+ *   search_blob contains root            → +8   (doc-level fallback)
+ *   none                                  → 0
+ */
+function rootMatchBonus(chunk, intent) {
+    if (!intent || !intent.root || !intent.root.word) return 0;
+    const terms = [intent.root.word, ...(intent.root.synonyms || [])]
+        .map(t => String(t).toLowerCase())
+        .filter(t => t.length >= 3);
+    if (terms.length === 0) return 0;
+
+    const fname = (chunk.file_name || '').toLowerCase();
+    if (terms.some(t => fname.includes(t))) return 25;
+    const ctext = (chunk.chunk_text || '').toLowerCase();
+    if (terms.some(t => ctext.includes(t))) return 15;
+    const cblob = (chunk.search_blob || '').toLowerCase();
+    if (terms.some(t => cblob.includes(t))) return 8;
+    return 0;
+}
+
+/**
  * Scores each chunk against the query intent and adds qualifying hits to the ranking engine.
  * Modifies ranking in place.
  */
-function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatchedIds, structuredRowDocIds, structuredLabelDocIds, rrfKeywordRank, rrfVectorRank, dimPassCache, db, ranking }) {
+function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatchedIds, structuredRowDocIds, structuredLabelDocIds, rrfKeywordRank, rrfVectorRank, dimPassCache, specPhraseMetaFiles, db, ranking }) {
     // Pre-build exclusion regex for negative keywords (-foo) — matches across chunk_text, file_name, search_blob
     const excludeTerms = Array.isArray(intent.excludeTerms) ? intent.excludeTerms : [];
     const labelDocIds = structuredLabelDocIds || new Set();
@@ -85,12 +228,64 @@ function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatc
     // RRF constant (k=60 is the canonical value from the original RRF paper)
     const RRF_K = 60;
 
+    // Pre-compute the user's REAL keywords once (excludes numbers, units, axis labels).
+    // Reused for the 50%-coverage gate and the cluster_match_bonus inside the loop.
+    const _realKwsGlobal = realKeywordsFrom(queryWords);
+
+    // File-level product gate — when the query has a recognised product, build a Set of
+    // fileNames where AT LEAST ONE chunk contains the product phrase. Every chunk of those
+    // files becomes eligible for scoring (not only chunks that personally have the product).
+    // This is critical when the product is mentioned in one chunk and the spec phrase
+    // (e.g. "activated carbon chamber") in a different chunk of the same file.
+    let productAllowedFiles = null;
+    if (intent.product) {
+        const productPhrase = String(intent.product).toLowerCase();
+        // Include the curated synonym list (e.g. "PAINTING BOOTH", "DRY TYPE BOOTH",
+        // "SPRAY BOOTH" all map to PAINT BOOTH). Without this, a chunk that says
+        // "PAINTING BOOTH" misses the gate because it doesn't contain the literal
+        // "paint booth" phrase, even though it's clearly a paint booth document.
+        const productPhrases = [
+            productPhrase,
+            ...((intent.expandedKeywords || [])
+                .map(s => String(s || '').toLowerCase())
+                .filter(s => s && s.length >= 4))
+        ];
+        productAllowedFiles = new Set();
+        for (const c of hitChunks) {
+            if (!c.file_name || productAllowedFiles.has(c.file_name)) continue;
+            const hay = `${c.chunk_text || ''} ${c.file_name || ''}`.toLowerCase();
+            if (productPhrases.some(p => hay.includes(p))) productAllowedFiles.add(c.file_name);
+        }
+        // Variety-tagged files (matched via user-entered doc_metadata) always pass the product
+        // gate — the user has explicitly labelled them as the correct variety, so even if their
+        // chunk_text doesn't contain the bare product phrase, they're authoritative matches.
+        if (specPhraseMetaFiles && specPhraseMetaFiles.size > 0) {
+            for (const fn of specPhraseMetaFiles) productAllowedFiles.add(fn);
+        }
+    }
+
     for (const doc of hitChunks) {
         // Negative keyword filter — drop any chunk whose haystack contains an excluded term
         if (excludeTerms.length > 0) {
             const haystack = `${doc.file_name || ''} ${doc.chunk_text || ''} ${doc.search_blob || ''}`.toLowerCase();
             if (excludeTerms.some(t => haystack.includes(t))) continue;
         }
+
+        // 50% real-keyword coverage gate — drop chunks that contain fewer than half the user's
+        // real keywords (numbers/units/axis labels are excluded). Fires only when there are
+        // 2+ real keywords, so single-keyword and pure-dimension queries are unaffected.
+        if (_realKwsGlobal.length >= 2) {
+            const chunkBlob = `${doc.chunk_text || ''} ${doc.file_name || ''} ${doc.search_blob || ''}`.toLowerCase();
+            const present = _realKwsGlobal.filter(kw => chunkBlob.includes(kw)).length;
+            if (present / _realKwsGlobal.length < 0.5) continue; // too weak — skip scoring entirely
+        }
+
+        // File-level product gate — skip the chunk only if its FILE has no chunk containing
+        // the product phrase. All chunks of allowlisted files are eligible (so a chunk with
+        // the spec phrase but no product mention still gets scored, as long as another chunk
+        // of the same file has the product). This unblocks BLIX-style files where the product
+        // mention and the spec phrase live in different chunks of the same document.
+        if (productAllowedFiles && !productAllowedFiles.has(doc.file_name)) continue;
         // Self-heal: fix hasDimensions flag and dimension metadata on legacy chunks
         doc.metadata = doc.metadata || {};
         const hasStoredFlag      = doc.hasDimensions === true || doc.hasDimensions === false;
@@ -235,6 +430,49 @@ function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatc
             if (inThisChunk.length >= 2) {
                 proximity_score = proximityBonus(chunkText, inThisChunk);
             }
+        }
+
+        // Cluster-match bonus — the DOMINANT ranking signal when it fires.
+        // Files where ALL real keywords appear in the same paragraph (~200 chars)
+        // get +30 and zoom to the top; files with scattered mentions get 0.
+        // Reuses _realKwsGlobal computed once at the top of scoreChunks.
+        const cluster_match_bonus = clusterMatchBonus(
+            (doc.chunk_text || '').toLowerCase(),
+            _realKwsGlobal
+        );
+        if (cluster_match_bonus >= 18) {
+            console.log(`[CLUSTER_MATCH] ${doc.file_name} all-keyword cluster, +${cluster_match_bonus}`);
+        }
+
+        // Modifier match bonus — strong +25 (capped at +40) when chunk contains the user's
+        // sub-type modifier phrase (e.g. "dry type", "stainless steel"). Pushes specific
+        // sub-type files above generic product files. Zero-cost when no modifiers in query.
+        const modifier_match_bonus = modifierMatchBonus(
+            (doc.chunk_text || '').toLowerCase(),
+            intent.modifiers
+        );
+        if (modifier_match_bonus >= 25) {
+            console.log(`[MODIFIER_MATCH] ${doc.file_name} modifier=${(intent.modifiers || []).join(',')} +${modifier_match_bonus}`);
+        }
+
+        // Spec-phrase bonus — chunk contains the user's residual phrase as a literal substring.
+        // E.g. "paint booth activated carbon chamber" → product PAINT BOOTH stripped, residual
+        // phrase = "activated carbon chamber". A chunk containing that phrase wins big over
+        // chunks where those words appear scattered.
+        const spec_phrase_bonus = specPhraseBonus(
+            (doc.chunk_text || '').toLowerCase(),
+            intent.specPhrases
+        );
+        // Struct-phrase bonus — phrase appears in structured_rows (the doc's curated spec table).
+        // This is the strongest content signal: spec tables are authoritative equipment lists.
+        const struct_phrase_bonus = structPhraseBonus(
+            doc.structured_rows,
+            intent.specPhrases
+        );
+        if (struct_phrase_bonus >= 45) {
+            console.log(`[STRUCT_PHRASE] ${doc.file_name} spec-table match +${struct_phrase_bonus}`);
+        } else if (spec_phrase_bonus >= 30) {
+            console.log(`[SPEC_PHRASE] ${doc.file_name} +${spec_phrase_bonus}`);
         }
 
         // F) User Keyword Boost — whole-word match only (prevents generic words like "system"
@@ -418,6 +656,40 @@ function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatc
 
         // Final Weighted Scoring
         const keyword_score = breakdown.product + breakdown.expansion + breakdown.company + breakdown.year + breakdown.keywords + metadata_boost + companion_boost;
+        // Root-keyword anchor bonus — see rootMatchBonus(). Applied across ALL scoring paths so
+        // a "scrubber 4m" query keeps scrubber docs near the top even when the 4m axis mismatches.
+        const root_match_bonus = rootMatchBonus(doc, intent);
+        if (root_match_bonus >= 15) console.log(`[ROOT_MATCH] ${doc.file_name} root="${intent.root?.word}" bonus=${root_match_bonus}`);
+
+        // Product-filename anchor — when the query has a recognized product, give a strong
+        // bonus to chunks whose FILENAME contains the product phrase (with or without spaces).
+        // Separates files that are truly about the product (filename says "PaintBooth.pdf")
+        // from mixed-content files that only mention the product as a small section
+        // (e.g. "Eco Chimneys-blasting & paint suction system.pdf" mentions paint booth 4 times
+        // among 44 mentions of blasting — that should rank below pure paint-booth files).
+        let product_filename_bonus = 0;
+        if (intent.product) {
+            const phrase = String(intent.product).toLowerCase();
+            const compact = phrase.replace(/\s+/g, '');
+            const fname = (doc.file_name || '').toLowerCase();
+            if (fname.includes(phrase) || fname.includes(compact)) {
+                product_filename_bonus = 30;
+            }
+        }
+        if (product_filename_bonus > 0) console.log(`[PRODUCT_FILENAME] ${doc.file_name} +${product_filename_bonus}`);
+
+        // Metadata phrase boost — file's USER-ENTERED productName / projectName / keywords
+        // matches the residual spec phrase (or one of its tokens). This is the user's
+        // authoritative variety labelling. For "water wall paint booth", a file labeled
+        // productName="WATER WALL PAINT BOOTH" gets +35, decisively beating files where
+        // "water wall" merely appears in extracted text. Generic across all variety queries
+        // (dry type, wet type, side draft, water wall, etc.) — no hardcoded patterns needed.
+        let meta_phrase_bonus = 0;
+        if (specPhraseMetaFiles && specPhraseMetaFiles.size > 0 && doc.file_name && specPhraseMetaFiles.has(doc.file_name)) {
+            meta_phrase_bonus = 35;
+            console.log(`[META_PHRASE] ${doc.file_name} +${meta_phrase_bonus} (variety matched in doc_metadata)`);
+        }
+
         let finalScore = 0;
 
         if (!trimmedQuery || trimmedQuery === '*') {
@@ -425,17 +697,41 @@ function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatc
 
         } else if (intent.dimensions) {
             // Dimension-led: dimension_score dominant; sequence bonus rewards chunks where
-            // the queried dimensions appear as a LITERAL continuous string ("4m x 4m x 2.5m"),
-            // not just scattered numbers that happen to match the values.
-            const seq_bonus = dimensionSequenceBonus(doc.chunk_text, intent);
+            // the queried dimensions appear as a LITERAL continuous string ("4m x 4m x 2.5m"
+            // or labeled "4m (L) X 4m (D) X 2.5m (H)"), not just scattered numbers.
+            //
+            // Check BOTH chunk_text AND structured_rows values — structured_rows hold the
+            // curated spec table (e.g. "Internal working dimension: 4m (L) X 4m (D) X 2.5m (H)")
+            // which is the most authoritative dim record. SURIN-style files where the spec
+            // table has the exact match are correctly elevated this way.
+            let seq_bonus = dimensionSequenceBonus(doc.chunk_text, intent);
+            if (seq_bonus < 5.0 && Array.isArray(doc.structured_rows)) {
+                for (const row of doc.structured_rows) {
+                    const rowText = `${row.label || ''} ${row.value || ''}`;
+                    const rowBonus = dimensionSequenceBonus(rowText, intent);
+                    if (rowBonus > seq_bonus) seq_bonus = rowBonus;
+                    if (seq_bonus >= 5.0) break;
+                }
+            }
             if (seq_bonus >= 3.0) console.log(`[DIM_SEQ_HIT] ${doc.file_name} — literal dimension sequence found, +${seq_bonus}`);
             const rawScore = dimension_score * 6.0
                            + keyword_score   * 0.4
                            + text_score      * 0.2
                            + user_keyword_boost * 0.2
                            + seq_bonus       * 2.0
-                           + struct_label_boost;       // small bonus when query keyword matches a spec-row label
-            finalScore = Math.min(rawScore / 44, 1.0) * 100;
+                           + struct_label_boost       // small bonus when query keyword matches a spec-row label
+                           + root_match_bonus         // keep root-bearing docs visible even on dim mismatch
+                           + cluster_match_bonus * 0.5  // clustered keywords still matter, but dims dominate this path
+                           + modifier_match_bonus * 0.5 // sub-type modifier boost (dims dominate this path)
+                           + product_filename_bonus * 0.5 // filename anchor for product
+                           + spec_phrase_bonus * 0.5    // residual spec phrase in chunk_text
+                           + struct_phrase_bonus * 0.5  // residual spec phrase in structured_rows (authoritative)
+                           + meta_phrase_bonus;          // user-entered metadata variety match (full weight)
+            // Denominator restored to 48 — dim-only queries have no text keywords to feed
+            // cluster_match, so bumping the denominator dropped their finalScore below the
+            // 70% inclusion threshold and they vanished from results. With 48 they survive
+            // and cluster-rich files simply saturate to 100% (still rank above non-clustered).
+            finalScore = Math.min(rawScore / 48, 1.0) * 100;
 
         } else if (intent.singleDimSearch && doc._anyAxisScore != null) {
             // Any-axis single-dimension: co-occurrence scoring (dim in same chunk = full boost)
@@ -469,8 +765,9 @@ function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatc
 
             const rawScore = keyword_score + dimBoost + text_score * 0.3
                            + user_keyword_boost * 0.5 + filename_score * 0.3
-                           + structured_row_boost + concept_dim_bonus;
-            finalScore = Math.min(rawScore / 15, 1.0) * 100;
+                           + structured_row_boost + concept_dim_bonus
+                           + root_match_bonus;        // NEW
+            finalScore = Math.min(rawScore / 19, 1.0) * 100;
 
         } else if (intent.isDimensionSearch) {
             // Size-hint / formula-pattern / range-only: soft dimension signal.
@@ -480,8 +777,15 @@ function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatc
             const rangeWeight = rangePrimary ? 4.0 : 1.0;
             const rawScore = dimension_score * 4.0 + size_hint_boost * 2.0
                            + keyword_score + text_score * 0.5 + user_keyword_boost * 0.2 + filename_score * 0.5
-                           + struct_label_boost + range_boost * rangeWeight + rrf_bonus;
-            finalScore = Math.min(rawScore / 28, 1.0) * 100;
+                           + struct_label_boost + range_boost * rangeWeight + rrf_bonus
+                           + root_match_bonus
+                           + cluster_match_bonus * 0.5  // dims still dominate this path
+                           + modifier_match_bonus * 0.5 // sub-type modifier boost
+                           + product_filename_bonus * 0.5 // filename anchor for product
+                           + spec_phrase_bonus * 0.5    // residual spec phrase in chunk_text
+                           + struct_phrase_bonus * 0.5  // residual spec phrase in structured_rows
+                           + meta_phrase_bonus;          // user-entered metadata variety match
+            finalScore = Math.min(rawScore / 32, 1.0) * 100;
 
         } else {
             // Pure keyword/text: text_score dominant (×1.5); proximity rewards co-located terms;
@@ -489,8 +793,17 @@ function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatc
             // RRF rewards docs ranking high in BOTH keyword + vector retrieval (cross-method).
             const rawScore = keyword_score + text_score * 1.5 + user_keyword_boost * 0.2
                            + filename_score + size_hint_boost + dimension_score * 0.5
-                           + proximity_score + recency_boost + struct_label_boost + range_boost + rrf_bonus;
-            finalScore = Math.min(rawScore / 24, 1.0) * 100;
+                           + proximity_score + recency_boost + struct_label_boost + range_boost + rrf_bonus
+                           + root_match_bonus
+                           + cluster_match_bonus      // DOMINANT signal for clustered all-keyword matches
+                           + modifier_match_bonus     // sub-type modifier phrase boost (full weight on pure-keyword path)
+                           + product_filename_bonus   // filename anchor for product (full weight)
+                           + spec_phrase_bonus        // residual spec phrase in chunk_text (full weight)
+                           + struct_phrase_bonus      // residual spec phrase in structured_rows (authoritative, full weight)
+                           + meta_phrase_bonus;       // user-entered metadata variety match (full weight)
+            // Denominator restored to 28 — clustered files saturate at 100 (correct top-rank),
+            // non-cluster files keep their original calibration above the 70% threshold.
+            finalScore = Math.min(rawScore / 28, 1.0) * 100;
         }
 
         if (dimension_score > 3.0) console.log(`[DIM_EXACT_HIT] ${doc.file_name} score: ${dimension_score.toFixed(2)}`);
@@ -514,6 +827,13 @@ function scoreChunks({ hitChunks, intent, queryWords, trimmedQuery, metadataMatc
                     filename_score:          parseFloat(filename_score.toFixed(2)),
                     size_hint_boost:         parseFloat(size_hint_boost.toFixed(2)),
                     proximity_score:         parseFloat(proximity_score.toFixed(2)),
+                    cluster_match_bonus:     cluster_match_bonus,
+                    modifier_match_bonus:    modifier_match_bonus,
+                    product_filename_bonus:  product_filename_bonus,
+                    spec_phrase_bonus:       spec_phrase_bonus,
+                    struct_phrase_bonus:     struct_phrase_bonus,
+                    meta_phrase_bonus:       meta_phrase_bonus,
+                    root_match_bonus:        root_match_bonus,
                     dim_seq_bonus:           intent.dimensions ? parseFloat(dimensionSequenceBonus(doc.chunk_text, intent).toFixed(2)) : 0,
                     chunk_match_count:       chunkMatchCount,
                     wordCoverageRatio:        parseFloat(wordCoverageRatio.toFixed(2)),

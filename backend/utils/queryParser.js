@@ -3,7 +3,7 @@
  * Strip dimension tokens BEFORE other metadata to avoid year conflicts (e.g., 2000 L).
  */
 const { parseDimensions } = require('../services/dimensionExtractor');
-const { PRODUCT_MAP, DOC_TYPES, COMPANY_LIST, EQUIPMENT_COMPANIONS } = require('./keywordConfig');
+const { PRODUCT_MAP, DOC_TYPES, COMPANY_LIST, EQUIPMENT_COMPANIONS, MODIFIER_PATTERNS } = require('./keywordConfig');
 
 // 3-axis labeled: L x W x H, L*W*H, L×W×H
 const THREE_AXIS_LABELED = /\b[lL]\s*[x*×]\s*[wW]\s*[x*×]\s*[hH]\b/i;
@@ -54,9 +54,19 @@ function parseQueryIntent(query) {
         expandedKeywords: [],
         productKeywords: [],
         companionEquipment: [],  // related equipment for the detected product
+        modifiers: [],           // phrase modifiers (e.g. "dry type", "stainless steel")
         excludeTerms,             // negative keywords (-foo) the user wants to exclude
         cleanedQuery: originalQuery
     };
+
+    // Detect phrase modifiers BEFORE dimension/product parsing — capture them as atomic phrases
+    // so individual tokens (e.g. "dry", "type") don't get re-parsed as standalone keywords later.
+    for (const { pattern, phrase } of MODIFIER_PATTERNS) {
+        if (pattern.test(originalQuery)) {
+            if (!result.modifiers.includes(phrase)) result.modifiers.push(phrase);
+            cleaned = cleaned.replace(pattern, ' ');
+        }
+    }
 
     const upperQuery = originalQuery.toUpperCase();
 
@@ -254,6 +264,99 @@ function parseQueryIntent(query) {
         result.sizeHints.length === 0 && // a plain size hint is NOT dimension-only
         !result.isDiameterSearch          // diameter searches handled separately
     );
+
+    // 7b. SPEC PHRASES — multi-word residual phrase after product/modifier/dim are stripped.
+    //     These are the user's spec discriminators (e.g. for query "paint booth activated
+    //     carbon chamber" → product=PAINT BOOTH stripped → residual="activated carbon chamber").
+    //     Scorer rewards chunks/structured_rows that contain the phrase as a substring,
+    //     so files like BLIX (which list "activated carbon chamber" in their spec table)
+    //     beat files that only have those words scattered as separate tokens.
+    result.specPhrases = [];
+    const residualTokens = cleaned.toLowerCase()
+        .split(/\s+/)
+        .map(w => w.trim())
+        .filter(w => w && w.length >= 3 && !/^\d/.test(w) && !stopWords.has(w));
+    if (residualTokens.length >= 2) {
+        result.specPhrases.push(residualTokens.join(' '));
+    }
+    // Include detected modifiers in specPhrases so the spec-phrase gate filters by
+    // variety qualifiers uniformly. Without this, "dry type paint booth" (modifier
+    // captured atomically) bypasses the gate that "water wall paint booth" (residual
+    // phrase) goes through — leading to inconsistent variety filtering.
+    if (Array.isArray(result.modifiers) && result.modifiers.length > 0) {
+        for (const m of result.modifiers) {
+            if (!result.specPhrases.includes(m)) result.specPhrases.push(m);
+        }
+    }
+
+    // 8. ROOT + BRANCHES — first non-numeric text token becomes the root anchor.
+    //    Root is classified as product (PRODUCT_MAP) / client (COMPANY_LIST) / generic.
+    //    Used by the scorer to weight chunks containing the root much higher than
+    //    chunks that only match the branches (dim/material/year modifiers).
+    result.root = null;
+    result.branches = [];
+
+    const originalTokens = originalQuery.split(/\s+/).filter(Boolean);
+    let rootToken = null;
+    let rootIdx = -1;
+    const skipStop = new Set(['what','how','find','show','give','list','with','for','the','and','from','have','need','about']);
+
+    for (let i = 0; i < originalTokens.length; i++) {
+        const tok = originalTokens[i].toLowerCase();
+        if (/^\d/.test(tok)) continue;                       // pure numbers / "4m" / "10mm"
+        if (/^[lwhd]$/.test(tok)) continue;                  // axis labels
+        if (/^(mm|cm|m|kw|hp|cfm)$/.test(tok)) continue;     // bare units
+        if (tok.length < 2) continue;
+        if (skipStop.has(tok)) continue;
+        rootToken = tok;
+        rootIdx = i;
+        break;
+    }
+
+    if (rootToken) {
+        let type = 'generic';
+        let matchedKey = rootToken;
+        let synonyms = [];
+
+        // Product match (exact or synonym, single-word or multi-word)
+        for (const [cat, syns] of Object.entries(PRODUCT_MAP)) {
+            const catLower = cat.toLowerCase();
+            if (catLower === rootToken || catLower.split(/\s+/).includes(rootToken)
+                || syns.some(s => {
+                    const sl = s.toLowerCase();
+                    return sl === rootToken || sl.split(/\s+/).includes(rootToken);
+                })) {
+                type = 'product';
+                matchedKey = cat;
+                synonyms = [cat, ...syns];
+                break;
+            }
+        }
+        // Client match if not already a product
+        if (type === 'generic') {
+            for (const c of COMPANY_LIST) {
+                const cl = c.toLowerCase();
+                if (cl === rootToken || cl.split(/\s+/).includes(rootToken)) {
+                    type = 'client';
+                    matchedKey = c;
+                    synonyms = [c];
+                    break;
+                }
+            }
+        }
+
+        result.root = {
+            word: rootToken,
+            type,
+            matchedKey,
+            synonyms,
+            position: rootIdx
+        };
+
+        result.branches = originalTokens
+            .map(t => t.toLowerCase())
+            .filter((t, i) => i !== rootIdx && t.length > 1);
+    }
 
     return result;
 }

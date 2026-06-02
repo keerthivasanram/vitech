@@ -50,6 +50,54 @@ const upload = multer({
     }
 });
 
+// File types the browser can render directly. Everything else falls back to attachment
+// download since the browser would just show garbage otherwise.
+const PREVIEWABLE_INLINE = {
+    '.pdf':  'application/pdf',
+    '.png':  'image/png',
+    '.jpg':  'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif':  'image/gif',
+    '.webp': 'image/webp',
+    '.svg':  'image/svg+xml',
+    '.txt':  'text/plain; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.csv':  'text/csv; charset=utf-8'
+};
+
+/**
+ * Stream a file to the browser with INLINE Content-Disposition for previewable types
+ * (PDF, images, text) so the browser renders it in-place instead of triggering a download.
+ * Binary/CAD types fall back to attachment download since the browser can't render them.
+ */
+function streamFileForPreview(res, filePath) {
+    const ext = path.extname(filePath).toLowerCase();
+    const fileName = path.basename(filePath);
+    // RFC 5987 encoding so non-ASCII filenames survive ngrok / proxies cleanly
+    const safeName = encodeURIComponent(fileName).replace(/['()]/g, escape).replace(/\*/g, '%2A');
+    const mime = PREVIEWABLE_INLINE[ext];
+
+    res.setHeader('ngrok-skip-browser-warning', '69420');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    if (mime) {
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${safeName}`);
+    } else {
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeName}`);
+    }
+
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', err => {
+        console.error('[STREAM_FILE_ERROR]', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to stream file' });
+        else res.end();
+    });
+    stream.pipe(res);
+}
+
 async function checkMime(filePath) {
     try {
         const { fileTypeFromFile } = await import('file-type');
@@ -162,6 +210,7 @@ router.post('/', (req, res, next) => {
         const projectName = trim(req.body.projectName, 200) || 'Internal';
         const keywords    = trim(req.body.keywords, 500);
         const batchId     = trim(req.body.batchId, 64) || null;
+        const folderId    = trim(req.body.folderId, 24) || null;     // ObjectId hex if dropping into a folder
         const originalId  = Date.now().toString() + '-' + Math.random().toString(36).substring(2, 7);
 
         console.log(`[QUEUE_UPLOAD] Enqueueing ${fileName} for background processing...`);
@@ -174,7 +223,8 @@ router.post('/', (req, res, next) => {
             project: projectName,
             keywords,
             originalId,
-            batchId
+            batchId,
+            folderId
         });
 
         processWorker();
@@ -182,6 +232,16 @@ router.post('/', (req, res, next) => {
         res.json({ success: true, originalId, status: 'queued', jobId, batchId });
     } catch (err) {
         console.error('[UPLOAD_ERROR]:', err);
+        // Clean up the orphaned file on disk — otherwise failed uploads accumulate
+        // in /uploads indefinitely and eventually exhaust disk space.
+        try {
+            if (filePath && fs.existsSync(filePath)) {
+                fs.unlinkSync(filePath);
+                console.log(`[UPLOAD_CLEANUP] Removed orphaned file after enqueue failure: ${filePath}`);
+            }
+        } catch (cleanupErr) {
+            console.error('[UPLOAD_CLEANUP_ERROR]', cleanupErr.message);
+        }
         res.status(500).json({ error: 'Background ingestion queuing failed', details: err.message });
     }
 });
@@ -222,12 +282,10 @@ router.post('/open-local', async (req, res) => {
         const isLocalClient = LOCAL_IPS.has(effectiveIp);
 
         if (!isLocalClient) {
-            return res.download(normalizedPath, path.basename(normalizedPath), (err) => {
-                if (err && !res.headersSent) {
-                    console.error('[OPEN_LOCAL_STREAM_ERROR]:', err);
-                    res.status(500).json({ success: false, error: 'Failed to stream file' });
-                }
-            });
+            // Stream the file with INLINE disposition for browser-previewable types so the
+            // browser renders it (PDF in viewer, image inline, etc.) instead of forcing a
+            // download. Binary/CAD types still get attachment since the browser can't render them.
+            return streamFileForPreview(res, normalizedPath);
         }
 
         // Localhost: open in OS default application
@@ -245,11 +303,7 @@ router.post('/open-local', async (req, res) => {
                 // File may be locked by the processing pipeline — fall back to streaming it to the browser.
                 console.warn('[OPEN_LOCAL_FALLBACK] exec failed (file locked?), streaming instead:', error.message);
                 if (!res.headersSent) {
-                    return res.download(normalizedPath, path.basename(normalizedPath), (dlErr) => {
-                        if (dlErr && !res.headersSent) {
-                            res.status(500).json({ success: false, error: 'File is locked and could not be streamed' });
-                        }
-                    });
+                    return streamFileForPreview(res, normalizedPath);
                 }
                 return;
             }
@@ -267,7 +321,7 @@ router.post('/open-local', async (req, res) => {
 router.post('/process-existing', async (req, res) => {
     try {
         const { filePath } = req.body;
-        const { clientName, year, productName, productSize, projectName, keywords } = req.body;
+        const { clientName, year, productName, productSize, projectName, keywords, folderId } = req.body;
         const normalizedPath = filePath.replace(/\\/g, '/');
 
         if (!fs.existsSync(normalizedPath)) {
@@ -311,7 +365,8 @@ router.post('/process-existing', async (req, res) => {
             productSize: productSize || '',
             project: projectName || 'Internal',
             keywords: keywords || '',
-            originalId
+            originalId,
+            folderId: folderId || null
         });
 
         res.json({ success: true, originalId, status: 'queued', jobId });
@@ -361,12 +416,21 @@ router.get('/preview', (req, res) => {
     const { path: filePath } = req.query;
     if (!filePath) return res.status(400).json({ error: 'Path is required' });
 
-    const normalizedPath = filePath.replace(/\\/g, '/');
-    if (fs.existsSync(normalizedPath)) {
-        res.sendFile(path.resolve(normalizedPath));
-    } else {
-        res.status(404).json({ error: 'File not found on system' });
+    const normalizedPath = path.resolve(filePath.replace(/\\/g, '/'));
+
+    // Path traversal guard — restrict to DATA_STORAGE_PATH when configured
+    const ALLOWED_BASE = process.env.DATA_STORAGE_PATH ? path.resolve(process.env.DATA_STORAGE_PATH) : null;
+    if (ALLOWED_BASE && !normalizedPath.startsWith(ALLOWED_BASE + path.sep) && normalizedPath !== ALLOWED_BASE) {
+        return res.status(403).json({ error: 'Path not allowed' });
     }
+
+    if (!fs.existsSync(normalizedPath)) {
+        return res.status(404).json({ error: 'File not found on system' });
+    }
+
+    // Use the same streaming helper as /open-local so the same inline-disposition
+    // and ngrok-bypass headers apply. This is what iframes/img tags hit for preview.
+    streamFileForPreview(res, normalizedPath);
 });
 
 module.exports = router;

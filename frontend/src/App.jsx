@@ -8,10 +8,11 @@ import SearchPage from './pages/Search'
 import UploadPage from './pages/Upload'
 import PreviewPage from './pages/PreviewPage'
 import CadPreview from './pages/CadPreview'
+import OfficePreview from './pages/OfficePreview'
 import AdminPanel from './pages/AdminPanel'
 import RecentFiles from './pages/RecentFiles'
-import ClientsPage from './pages/Clients'
-import ProjectsPage from './pages/Projects'
+import ClientsPage, { ClientFolderPage } from './pages/Clients'
+import ProjectsPage, { ProjectFolderPage } from './pages/Projects'
 import SettingsPage from './pages/Settings'
 import Login from './pages/Login'
 import HelpPage from './pages/Help'
@@ -154,10 +155,15 @@ function App() {
                             <Route path="/upload"    element={<RoleProtectedRoute><ErrorBoundary><UploadPage /></ErrorBoundary></RoleProtectedRoute>} />
                             <Route path="/preview/:id"       element={<RoleProtectedRoute><ErrorBoundary><PreviewPage /></ErrorBoundary></RoleProtectedRoute>} />
                             <Route path="/cad-preview/:fileId" element={<RoleProtectedRoute><ErrorBoundary><CadPreview /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/office-preview/:fileId" element={<RoleProtectedRoute><ErrorBoundary><OfficePreview /></ErrorBoundary></RoleProtectedRoute>} />
                             <Route path="/help"      element={<RoleProtectedRoute><ErrorBoundary><HelpPage /></ErrorBoundary></RoleProtectedRoute>} />
                             <Route path="/recent"    element={<RoleProtectedRoute><ErrorBoundary><RecentFiles /></ErrorBoundary></RoleProtectedRoute>} />
                             <Route path="/clients"   element={<RoleProtectedRoute><ErrorBoundary><ClientsPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/clients/:clientName" element={<RoleProtectedRoute><ErrorBoundary><ClientFolderPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/clients/:clientName/folder/:folderId" element={<RoleProtectedRoute><ErrorBoundary><ClientFolderPage /></ErrorBoundary></RoleProtectedRoute>} />
                             <Route path="/projects"  element={<RoleProtectedRoute><ErrorBoundary><ProjectsPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/projects/:projectName" element={<RoleProtectedRoute><ErrorBoundary><ProjectFolderPage /></ErrorBoundary></RoleProtectedRoute>} />
+                            <Route path="/projects/:projectName/folder/:folderId" element={<RoleProtectedRoute><ErrorBoundary><ProjectFolderPage /></ErrorBoundary></RoleProtectedRoute>} />
                             <Route path="/admin"     element={<RoleProtectedRoute allowedRoles={['admin']}><ErrorBoundary><AdminPanel /></ErrorBoundary></RoleProtectedRoute>} />
                             <Route path="/settings"  element={<RoleProtectedRoute allowedRoles={['admin']}><ErrorBoundary><SettingsPage /></ErrorBoundary></RoleProtectedRoute>} />
                             <Route path="*"          element={<Navigate to="/" replace />} />

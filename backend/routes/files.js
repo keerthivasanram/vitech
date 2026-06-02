@@ -62,22 +62,50 @@ router.get('/status', async (req, res) => {
 
 /**
  * PUT /api/files/:fileId/move
- * Update client and/or project metadata on a file (moves it between groups).
+ * Update client / project / folder_id on a file. Any combination accepted.
+ * When folder_id is set, the destination folder's client+project override the body's
+ * client+project so search-by-(client,project) stays consistent with browse location.
  */
 router.put('/:fileId/move', async (req, res) => {
     const { fileId } = req.params;
-    const { client, project } = req.body;
-    if (client === undefined && project === undefined)
-        return res.status(400).json({ error: 'Provide client or project to update' });
+    let { client, project, folder_id } = req.body;
+    if (client === undefined && project === undefined && folder_id === undefined)
+        return res.status(400).json({ error: 'Provide client, project, or folder_id to update' });
 
     const db = getDb();
     const { ObjectId } = require('mongodb');
+
+    // Resolve folder_id ↔ ObjectId; 'null'/null/'' → unset (move to project root)
+    let folderOid = undefined;        // undefined = don't touch
+    if (folder_id !== undefined) {
+        if (folder_id === null || folder_id === '' || folder_id === 'null') {
+            folderOid = null;          // explicit clear
+        } else if (typeof folder_id === 'string' && folder_id.length === 24) {
+            try { folderOid = new ObjectId(folder_id); }
+            catch { return res.status(400).json({ error: 'Invalid folder_id' }); }
+        } else {
+            return res.status(400).json({ error: 'Invalid folder_id' });
+        }
+
+        // If moving into a folder, override client/project from the folder's denormalised fields
+        if (folderOid) {
+            const folder = await db.collection('folders').findOne({ _id: folderOid });
+            if (!folder) return res.status(404).json({ error: 'Target folder not found' });
+            client  = folder.client;
+            project = folder.project || project;
+        }
+    }
 
     const docSet = {};
     const assetSet = {};
     const fileSet = {};
     if (client !== undefined)  { docSet.client = client;  assetSet['metadata.client']  = client;  fileSet.client  = client; }
     if (project !== undefined) { docSet.project = project; assetSet['metadata.project'] = project; fileSet.project = project; }
+    if (folderOid !== undefined) {
+        docSet.folder_id = folderOid;
+        assetSet.folder_id = folderOid;
+        fileSet.folder_id = folderOid;
+    }
 
     const docQuery   = { $or: [{ original_id: fileId }] };
     const assetQuery = { $or: [{ originalId:  fileId }] };
@@ -113,6 +141,7 @@ router.put('/:fileId/move', async (req, res) => {
     const metaSet = {};
     if (client !== undefined)  metaSet.clientName  = client;
     if (project !== undefined) metaSet.projectName = project;
+    if (folderOid !== undefined) metaSet.folder_id = folderOid;
     if (Object.keys(metaSet).length > 0) {
         await db.collection('doc_metadata').updateOne({ originalId: fileId }, { $set: metaSet });
     }

@@ -46,24 +46,52 @@ function extractMatchSnippets(text, queryWords, maxSnippets = 3, snippetWidth = 
  * Returns { finalMapped, serviceStatus, noResults }.
  */
 async function mapResults({ paginated, intent, params, queryWords, db, vectorHits, specifiedAxes }) {
-    const { clientFilter, project, fileType, sortBy } = params;
+    const { fileType, sortBy, fileNameAllowlist } = params;
     const serviceStatus = {
         ai_search: vectorHits.length > 0,
         vector_db: vectorHits.length > 0 ? 'Active' : 'Offline'
     };
 
-    // Sort by dimension accuracy for dimension queries; by finalScore+vector otherwise
+    // Sort by dimension accuracy for dimension queries; by finalScore+vector otherwise.
+    // When scores saturate at 100 (many top results all reach the cap), use a layered tie-break:
+    //   1. struct_phrase_bonus    — spec table contains the residual phrase (strongest signal)
+    //   2. spec_phrase_bonus      — chunk_text contains the residual phrase as substring
+    //   3. product_filename_bonus — files with the product phrase in their filename
+    //   4. cluster_match_bonus    — files with all keywords clustered tightly
+    //   5. vector_score           — semantic similarity as the last tiebreaker
+    const tieBreak = (a, b) => {
+        const sp = (b.debug_info?.struct_phrase_bonus || 0) - (a.debug_info?.struct_phrase_bonus || 0);
+        if (sp !== 0) return sp;
+        const cp = (b.debug_info?.spec_phrase_bonus || 0) - (a.debug_info?.spec_phrase_bonus || 0);
+        if (cp !== 0) return cp;
+        const pfb = (b.debug_info?.product_filename_bonus || 0) - (a.debug_info?.product_filename_bonus || 0);
+        if (pfb !== 0) return pfb;
+        const clu = (b.debug_info?.cluster_match_bonus || 0) - (a.debug_info?.cluster_match_bonus || 0);
+        if (clu !== 0) return clu;
+        return (b.debug_info?.vector_score || 0) - (a.debug_info?.vector_score || 0);
+    };
     if (intent.isDimensionSearch || intent.isDimensionOnly) {
         paginated.sort((a, b) => {
+            // When the user typed a product name (e.g. "4m paint booth"), the product is the
+            // primary intent and the dimension is a refinement. Files whose FILENAME contains
+            // the product phrase should rank above files with better dim-fit but no product in
+            // their name. Without this, "4m paint booth" would surface CRI PUMP (4m match,
+            // no paint booth in filename) above DMN Paint booth.pdf.
+            if (intent.product) {
+                const pfb = (b.debug_info?.product_filename_bonus || 0) - (a.debug_info?.product_filename_bonus || 0);
+                if (pfb !== 0) return pfb;
+            }
             const dimDiff = (b.debug_info?.dimension_score || 0) - (a.debug_info?.dimension_score || 0);
             if (Math.abs(dimDiff) > 0.1) return dimDiff;
-            return b.finalScore - a.finalScore;
+            const scoreDiff = b.finalScore - a.finalScore;
+            if (Math.abs(scoreDiff) > 1.0) return scoreDiff;
+            return tieBreak(a, b);
         });
     } else {
         paginated.sort((a, b) => {
             const scoreDiff = b.finalScore - a.finalScore;
             if (Math.abs(scoreDiff) > 1.0) return scoreDiff;
-            return (b.debug_info?.vector_score || 0) - (a.debug_info?.vector_score || 0);
+            return tieBreak(a, b);
         });
     }
 
@@ -155,13 +183,76 @@ async function mapResults({ paginated, intent, params, queryWords, db, vectorHit
         if (finalMapped.length < before)
             console.log(`[FILETYPE_POSTFILTER] ${before} → ${finalMapped.length} (kept: ${fileType})`);
     }
-    if (clientFilter) {
-        const re = new RegExp(clientFilter.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i');
-        finalMapped = finalMapped.filter(r => re.test(r.client || '') || re.test(r.name || r.file_name || ''));
+    // Strict fileName allowlist — resolved upstream from doc_metadata (user-entered fields only).
+    // Replaces the previous regex-based client/project/product/material filters that leaked
+    // extracted-text matches. If a fileName isn't in the allowlist, it didn't survive the
+    // user-entered metadata filter and must be dropped here regardless of relevance score.
+    if (fileNameAllowlist && fileNameAllowlist.size > 0) {
+        const before = finalMapped.length;
+        finalMapped = finalMapped.filter(r => fileNameAllowlist.has(r.name || r.file_name));
+        if (finalMapped.length < before)
+            console.log(`[ALLOWLIST_POSTFILTER] ${before} → ${finalMapped.length}`);
     }
-    if (project) {
-        const re = new RegExp(project.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i');
-        finalMapped = finalMapped.filter(r => re.test(r.project || '') || re.test(r.name || r.file_name || ''));
+
+    // Top-N precision cap — when the user enters MORE THAN 3 REAL keywords (excluding
+    // dimensions, numbers, units, axis labels), only surface the TOP 5 best-scored matches.
+    // A strict ≥90% coverage filter often returned zero on real queries; capping to top 5
+    // keeps results focused on the strongest matches without the empty-set risk. Results
+    // are already sorted by score upstream, so a simple slice is sufficient.
+    const realKeywords = (queryWords || []).filter(w => {
+        if (!w || w.length < 2) return false;
+        if (/^\d/.test(w)) return false;                            // "2000", "10mm", numbers/dims
+        if (/^(mm|cm|m|kw|hp|cfm|kg|ton|tonne|rpm|bar|psi)$/i.test(w)) return false; // bare units
+        if (/^[lwhd]$/i.test(w)) return false;                      // axis labels
+        return true;
+    });
+    if (realKeywords.length > 3 && finalMapped.length > 5) {
+        const before = finalMapped.length;
+        finalMapped = finalMapped.slice(0, 5);
+        console.log(`[TOP5_PRECISION_CAP] ${before} → 5 (${realKeywords.length} real keywords: ${realKeywords.join(', ')})`);
+    }
+
+    // Spec-phrase precedence gate — when the query has a residual spec phrase (e.g.
+    // "water wall" in "water wall paint booth 2m height"), files that contain the phrase
+    // must rank above files that don't, regardless of dim score. This prevents a sub-variant
+    // query from degrading into a base-product query when a dim is added. Global rule:
+    // applies to any phrase the parser captured after stripping product/modifier/dim/year.
+    if (Array.isArray(intent.specPhrases) && intent.specPhrases.length > 0) {
+        const withPhrase = finalMapped.filter(r =>
+            (r.debug_info?.spec_phrase_bonus || 0) > 0 ||
+            (r.debug_info?.struct_phrase_bonus || 0) > 0 ||
+            (r.debug_info?.meta_phrase_bonus || 0) > 0
+        );
+        if (withPhrase.length > 0 && withPhrase.length < finalMapped.length) {
+            const before = finalMapped.length;
+            finalMapped = withPhrase;
+            console.log(`[SPEC_PHRASE_GATE] ${before} → ${withPhrase.length} (kept only files matching spec phrase: ${intent.specPhrases.join(' | ')})`);
+        }
+    }
+
+    // Dim-strict top-3 cap — when the user wrote a dim query (3-axis formula OR ≥2 specified
+    // axes), only the closest dimension matches surface. Check both intent.dimensions and
+    // intent.isFormulaDimSearch because the orchestrator's soft fallback demotes
+    // intent.dimensions=null when no chunk passes dim tolerance, but isFormulaDimSearch still
+    // tells us "user typed a dim query — be strict about it".
+    const userTypedDimQuery = !!(intent.dimensions || intent.isFormulaDimSearch || specifiedAxes >= 2);
+    if (userTypedDimQuery && finalMapped.length > 3) {
+        const before = finalMapped.length;
+        finalMapped.sort((a, b) => {
+            // When a spec phrase exists, files containing the phrase rank before files without
+            // it. This is a SECONDARY safeguard — the gate above usually drops non-matchers.
+            if (Array.isArray(intent.specPhrases) && intent.specPhrases.length > 0) {
+                const ap = (a.debug_info?.spec_phrase_bonus || 0) + (a.debug_info?.struct_phrase_bonus || 0) + (a.debug_info?.meta_phrase_bonus || 0);
+                const bp = (b.debug_info?.spec_phrase_bonus || 0) + (b.debug_info?.struct_phrase_bonus || 0) + (b.debug_info?.meta_phrase_bonus || 0);
+                if ((ap > 0) !== (bp > 0)) return (bp > 0 ? 1 : 0) - (ap > 0 ? 1 : 0);
+            }
+            const da = a.debug_info?.dimension_score || 0;
+            const db = b.debug_info?.dimension_score || 0;
+            if (Math.abs(da - db) > 0.05) return db - da;     // dim score first
+            return (b.score || 0) - (a.score || 0);            // tiebreaker: overall score
+        });
+        finalMapped = finalMapped.slice(0, 3);
+        console.log(`[DIM_STRICT_CAP] ${before} → 3 (sorted by dimension_score desc)`);
     }
 
     // Score-gap clipping: drop results whose score falls more than 35% below the top result

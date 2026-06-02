@@ -3,114 +3,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { Search, FileText, ChevronRight, Calendar, ExternalLink, X, Eye, Download, Clock, Building2, FileType, LayoutGrid, Brain, Sparkles, Trash2, Layers } from 'lucide-react'
 import { getApiUrl, NGROK_HEADERS } from '../config/apiConfig'
-
-const SearchResult = ({ name, date, client, project, machine_category, power_hp, technical_model, chunk_text, snippets, structured_rows, score, query, onPreview, matchType, matchedTerms, totalTerms }) => {
-    const [showSpecs, setShowSpecs] = useState(false)
-    const ext = name.split('.').pop().toLowerCase()
-
-    let extColor = 'text-slate-500 border-slate-200 bg-slate-100'
-    if (ext === 'pdf') extColor = 'text-red-600 border-red-200 bg-red-50'
-    else if (['docx', 'doc'].includes(ext)) extColor = 'text-blue-600 border-blue-200 bg-blue-50'
-    else if (['xlsx', 'xls', 'csv'].includes(ext)) extColor = 'text-primary border-primary/20 bg-primary/10'
-    else if (ext === 'txt') extColor = 'text-amber-600 border-amber-200 bg-amber-50'
-    else if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg', 'tiff', 'tif'].includes(ext)) extColor = 'text-purple-600 border-purple-200 bg-purple-50'
-    else if (['dwg', 'dxf', 'sldprt', 'sldasm', 'slddrw', 'prt', 'asm', 'ipt', 'iam', 'catpart', 'catproduct', '3ds', 'sat', 'fbx', 'dae', 'step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(ext)) extColor = 'text-orange-600 border-orange-200 bg-orange-50'
-
-    const renderHighlightedText = (text, queryStr) => {
-        if (!queryStr || !text) return text
-        const terms = queryStr.trim().split(/\s+/).map(t => t.replace(/[^a-zA-Z0-9]/g, '')).filter(t => t.length > 2)
-        if (terms.length === 0) return text
-        const regex = new RegExp(`(${terms.join('|')})`, 'gi')
-        const parts = text.split(regex)
-        return parts.map((part, i) =>
-            regex.test(part)
-                ? <span key={i} className="bg-primary/20 text-primary font-semibold px-0.5 rounded">{part}</span>
-                : part
-        )
-    }
-
-    return (
-        <div
-            className="flex items-center gap-4 px-4 py-3.5 hover:bg-slate-50 transition-colors group cursor-pointer"
-            onClick={onPreview}
-        >
-            <div className="w-9 h-9 bg-slate-100 rounded-lg flex items-center justify-center shrink-0 border border-slate-200">
-                <FileText className="w-4 h-4 text-slate-400 group-hover:text-primary transition-colors" />
-            </div>
-            <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 mb-1">
-                    <h3 className="text-sm text-slate-700 group-hover:text-slate-900 transition-colors truncate font-medium flex-1">{name}</h3>
-                    <span className={`text-[10px] font-medium px-2 py-0.5 rounded border shrink-0 ${extColor}`}>{ext.toUpperCase()}</span>
-                    {client && <span className="text-[10px] text-primary bg-primary/10 border border-primary/20 px-2 py-0.5 rounded shrink-0 hidden sm:inline">{client}</span>}
-                </div>
-                {Array.isArray(snippets) && snippets.length > 0 ? (
-                    <div className="space-y-1 mb-1">
-                        {snippets.slice(0, 3).map((sn, i) => (
-                            <p key={i} className="text-xs text-slate-500 italic border-l-2 border-primary/30 pl-2 leading-snug">
-                                {renderHighlightedText(sn.text || sn, query)}
-                            </p>
-                        ))}
-                    </div>
-                ) : chunk_text ? (
-                    <p className="text-xs text-slate-500 italic truncate border-l-2 border-primary/30 pl-2 mb-1">
-                        "{renderHighlightedText(chunk_text, query)}"
-                    </p>
-                ) : null}
-
-                {/* Structured spec table — extracted via pdfplumber from the document's first page */}
-                {Array.isArray(structured_rows) && structured_rows.length > 0 && (
-                    <div className="mt-1.5 mb-1">
-                        <button
-                            type="button"
-                            onClick={e => { e.stopPropagation(); setShowSpecs(s => !s) }}
-                            className="inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-primary hover:text-primary/80 transition-colors"
-                        >
-                            <Layers className="w-3 h-3" />
-                            {showSpecs ? 'Hide' : 'Show'} spec table ({structured_rows.length})
-                        </button>
-                        {showSpecs && (
-                            <div className="mt-1.5 border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
-                                <table className="w-full text-[11px]">
-                                    <tbody>
-                                        {structured_rows.slice(0, 12).map((row, i) => (
-                                            <tr key={i} className="border-b border-slate-200 last:border-b-0">
-                                                <td className="px-2 py-1 text-slate-500 font-medium align-top w-2/5">
-                                                    {renderHighlightedText(row.label || '', query)}
-                                                </td>
-                                                <td className="px-2 py-1 text-slate-700 align-top">
-                                                    {renderHighlightedText(row.value || '', query)}
-                                                </td>
-                                            </tr>
-                                        ))}
-                                        {structured_rows.length > 12 && (
-                                            <tr><td colSpan={2} className="px-2 py-1 text-[10px] text-slate-400 text-center italic">…and {structured_rows.length - 12} more</td></tr>
-                                        )}
-                                    </tbody>
-                                </table>
-                            </div>
-                        )}
-                    </div>
-                )}
-                <div className="flex flex-wrap items-center gap-3">
-                    <span className="flex items-center gap-1 text-[11px] text-slate-400"><Calendar className="w-3 h-3" />{date}</span>
-                    {project && <span className="flex items-center gap-1 text-[11px] text-slate-400"><Building2 className="w-3 h-3" />{project}</span>}
-                    {machine_category && machine_category !== 'General Equipment' && (
-                        <span className="flex items-center gap-1 text-[10px] text-primary bg-primary/10 border border-primary/20 px-2 py-0.5 rounded">
-                            <Sparkles className="w-2.5 h-2.5" />{machine_category}
-                        </span>
-                    )}
-                    {power_hp && <span className="text-[10px] text-blue-600 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">{power_hp} HP</span>}
-                    {technical_model && <span className="text-[10px] text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">{technical_model}</span>}
-                </div>
-            </div>
-            <div className="flex items-center gap-3 shrink-0">
-                <div className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 text-slate-400 group-hover:text-primary group-hover:border-primary/30 transition-all">
-                    <Eye className="w-3.5 h-3.5" />
-                </div>
-            </div>
-        </div>
-    )
-}
+import SearchResult from '../components/SearchResult'
 
 const PreviewModal = ({ doc, onClose }) => {
     const fileExt = doc.name.split('.').pop().toLowerCase()
@@ -151,7 +44,9 @@ const PreviewModal = ({ doc, onClose }) => {
     }, [doc])
 
     if (!doc) return null
-    const fileUrl = getApiUrl(`/api/upload/preview?path=${encodeURIComponent(doc.path)}&token=${localStorage.getItem('auth_token')}`)
+    // ngrok-skip-browser-warning as a QUERY PARAM (the iframe/img tag can't send custom headers,
+    // so without it ngrok would intercept with its warning page and the preview would fail).
+    const fileUrl = getApiUrl(`/api/upload/preview?path=${encodeURIComponent(doc.path)}&token=${localStorage.getItem('auth_token')}&ngrok-skip-browser-warning=true`)
 
     const handleOpenLocal = async () => {
         try {
@@ -164,18 +59,28 @@ const PreviewModal = ({ doc, onClose }) => {
             if (contentType.includes('application/json')) {
                 const data = await res.json();
                 if (!data.success) alert(data.error || 'Failed to open local file');
-            } else {
-                // Remote client (ngrok/LAN): server streamed the file — trigger browser download
-                const blob = await res.blob();
-                const url = URL.createObjectURL(blob);
+                return;
+            }
+            // Remote client (ngrok/LAN): server streamed the file. Open it inline in a new
+            // tab so the browser previews PDFs/images directly; only force-download for
+            // binary types the browser can't render (Content-Disposition: attachment).
+            const disposition = res.headers.get('content-disposition') || '';
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            if (disposition.toLowerCase().startsWith('attachment')) {
+                // Truly binary (CAD / SLDPRT / etc.) — browser can't preview, so download
                 const a = document.createElement('a');
                 a.href = url;
                 a.download = doc.path.split(/[\\/]/).pop();
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
-                setTimeout(() => URL.revokeObjectURL(url), 5000);
+            } else {
+                // Inline disposition — open in a new tab so the browser uses its built-in
+                // viewer (PDF.js, image viewer, etc.) instead of triggering a download
+                window.open(url, '_blank', 'noopener');
             }
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
         } catch (err) {
             console.error('Error opening local file:', err);
         }
@@ -413,6 +318,8 @@ const SearchPage = () => {
                         project: activeFilter === 'Projects' ? filterValue : '',
                         fileType: activeFilter === 'File Type' && fileTypeFilter.length > 0 ? fileTypeFilter.join(',') : '',
                         year: activeFilter === 'Year' ? yearFilter : '',
+                        product: activeFilter === 'Product' ? filterValue : '',
+                        keyword: activeFilter === 'Keyword' ? filterValue : '',
                         ignoreIntents: ignoredIntents,
                         noSpellCorrect,
                         sortBy,
@@ -634,43 +541,125 @@ const SearchPage = () => {
                 </div>
             )}
 
-            {/* Faceted filter chips (counts from current result pool) */}
+            {/* Faceted filter chips — sourced from doc_metadata (user-entered fields only).
+                Order: Client, Project, Product, Keywords, Year, File Type. */}
             {facets && filteredDocs.length > 0 && (
                 (Object.keys(facets.client || {}).length > 0 ||
+                 Object.keys(facets.project || {}).length > 0 ||
+                 Object.keys(facets.product || {}).length > 0 ||
+                 Object.keys(facets.keywords || {}).length > 0 ||
                  Object.keys(facets.year || {}).length > 0 ||
                  Object.keys(facets.fileType || {}).length > 0) && (
                     <div className="flex items-center flex-wrap gap-1.5">
                         <span className="text-[10px] uppercase tracking-wider text-slate-400 mr-1">Refine:</span>
-                        {Object.entries(facets.client || {}).sort((a,b) => b[1]-a[1]).slice(0, 6).map(([name, count]) => (
-                            <button
-                                key={`c-${name}`}
-                                onClick={() => { setActiveFilter('Client'); setFilterValue(name) }}
-                                className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${activeFilter === 'Client' && filterValue === name ? 'bg-primary text-white border-primary' : 'bg-white text-slate-600 border-slate-200 hover:border-primary/40 hover:text-primary'}`}
-                            >
-                                {name} <span className="opacity-60">({count})</span>
-                            </button>
-                        ))}
-                        {Object.entries(facets.year || {}).sort((a,b) => b[0].localeCompare(a[0])).slice(0, 4).map(([year, count]) => (
-                            <button
-                                key={`y-${year}`}
-                                onClick={() => { setActiveFilter('Year'); setYearFilter(year) }}
-                                className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${activeFilter === 'Year' && yearFilter === year ? 'bg-primary text-white border-primary' : 'bg-white text-slate-600 border-slate-200 hover:border-primary/40 hover:text-primary'}`}
-                            >
-                                {year} <span className="opacity-60">({count})</span>
-                            </button>
-                        ))}
-                        {Object.entries(facets.fileType || {}).sort((a,b) => b[1]-a[1]).slice(0, 4).map(([ft, count]) => (
-                            <button
-                                key={`f-${ft}`}
-                                onClick={() => {
-                                    setActiveFilter('File Type')
-                                    setFileTypeFilter(prev => prev.includes(ft) ? prev : [...prev, ft])
-                                }}
-                                className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${fileTypeFilter.includes(ft) ? 'bg-primary text-white border-primary' : 'bg-white text-slate-600 border-slate-200 hover:border-primary/40 hover:text-primary'}`}
-                            >
-                                {ft.toUpperCase()} <span className="opacity-60">({count})</span>
-                            </button>
-                        ))}
+
+                        {/* Client facet (user-entered clientName) */}
+                        {Object.entries(facets.client || {}).sort((a,b) => b[1]-a[1]).slice(0, 6).map(([name, count]) => {
+                            const active = activeFilter === 'Client' && filterValue === name
+                            return (
+                                <button
+                                    key={`c-${name}`}
+                                    onClick={() => {
+                                        if (active) { setActiveFilter('All'); setFilterValue('') }
+                                        else { setActiveFilter('Client'); setFilterValue(name); setYearFilter(''); setFileTypeFilter([]) }
+                                    }}
+                                    className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${active ? 'bg-primary text-white border-primary' : 'bg-white text-slate-600 border-slate-200 hover:border-primary/40 hover:text-primary'}`}
+                                >
+                                    {name} <span className="opacity-60">({count})</span>
+                                </button>
+                            )
+                        })}
+
+                        {/* Project facet (user-entered projectName) */}
+                        {Object.entries(facets.project || {}).sort((a,b) => b[1]-a[1]).slice(0, 5).map(([name, count]) => {
+                            const active = activeFilter === 'Projects' && filterValue === name
+                            return (
+                                <button
+                                    key={`pr-${name}`}
+                                    onClick={() => {
+                                        if (active) { setActiveFilter('All'); setFilterValue('') }
+                                        else { setActiveFilter('Projects'); setFilterValue(name); setYearFilter(''); setFileTypeFilter([]) }
+                                    }}
+                                    className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${active ? 'bg-primary text-white border-primary' : 'bg-white text-blue-600 border-blue-200 hover:border-primary/40 hover:text-primary'}`}
+                                >
+                                    {name} <span className="opacity-60">({count})</span>
+                                </button>
+                            )
+                        })}
+
+                        {/* Product facet (user-entered productName) */}
+                        {Object.entries(facets.product || {}).sort((a,b) => b[1]-a[1]).slice(0, 6).map(([name, count]) => {
+                            const active = activeFilter === 'Product' && filterValue === name
+                            return (
+                                <button
+                                    key={`p-${name}`}
+                                    onClick={() => {
+                                        if (active) { setActiveFilter('All'); setFilterValue('') }
+                                        else { setActiveFilter('Product'); setFilterValue(name); setYearFilter(''); setFileTypeFilter([]) }
+                                    }}
+                                    className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${active ? 'bg-primary text-white border-primary' : 'bg-white text-emerald-600 border-emerald-200 hover:border-primary/40 hover:text-primary'}`}
+                                >
+                                    {name} <span className="opacity-60">({count})</span>
+                                </button>
+                            )
+                        })}
+
+                        {/* Keywords facet (user-entered keywords[] split into tags) */}
+                        {Object.entries(facets.keywords || {}).sort((a,b) => b[1]-a[1]).slice(0, 6).map(([name, count]) => {
+                            const active = activeFilter === 'Keyword' && filterValue === name
+                            return (
+                                <button
+                                    key={`kw-${name}`}
+                                    onClick={() => {
+                                        if (active) { setActiveFilter('All'); setFilterValue('') }
+                                        else { setActiveFilter('Keyword'); setFilterValue(name); setYearFilter(''); setFileTypeFilter([]) }
+                                    }}
+                                    className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${active ? 'bg-primary text-white border-primary' : 'bg-white text-purple-600 border-purple-200 hover:border-primary/40 hover:text-primary'}`}
+                                >
+                                    {name} <span className="opacity-60">({count})</span>
+                                </button>
+                            )
+                        })}
+
+                        {/* Year facet (user-entered year only) */}
+                        {Object.entries(facets.year || {}).sort((a,b) => b[0].localeCompare(a[0])).slice(0, 4).map(([year, count]) => {
+                            const active = activeFilter === 'Year' && yearFilter === year
+                            return (
+                                <button
+                                    key={`y-${year}`}
+                                    onClick={() => {
+                                        if (active) { setActiveFilter('All'); setYearFilter('') }
+                                        else { setActiveFilter('Year'); setYearFilter(year); setFilterValue(''); setFileTypeFilter([]) }
+                                    }}
+                                    className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${active ? 'bg-primary text-white border-primary' : 'bg-white text-slate-600 border-slate-200 hover:border-primary/40 hover:text-primary'}`}
+                                >
+                                    {year} <span className="opacity-60">({count})</span>
+                                </button>
+                            )
+                        })}
+
+                        {/* File type facet (literal extension) */}
+                        {Object.entries(facets.fileType || {}).sort((a,b) => b[1]-a[1]).slice(0, 4).map(([ft, count]) => {
+                            const active = fileTypeFilter.includes(ft)
+                            return (
+                                <button
+                                    key={`f-${ft}`}
+                                    onClick={() => {
+                                        if (active) {
+                                            setFileTypeFilter(prev => prev.filter(e => e !== ft))
+                                            if (fileTypeFilter.length === 1) setActiveFilter('All')
+                                        } else {
+                                            setActiveFilter('File Type')
+                                            setFileTypeFilter(prev => [...prev, ft])
+                                            setFilterValue(''); setYearFilter('')
+                                        }
+                                    }}
+                                    className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${active ? 'bg-primary text-white border-primary' : 'bg-white text-slate-600 border-slate-200 hover:border-primary/40 hover:text-primary'}`}
+                                >
+                                    {ft.toUpperCase()} <span className="opacity-60">({count})</span>
+                                </button>
+                            )
+                        })}
                     </div>
                 )
             )}
@@ -770,7 +759,14 @@ const SearchPage = () => {
                                     const isCad = ['dwg', 'dxf', 'sldprt', 'sldasm', 'slddrw', 'prt', 'asm', 'ipt', 'iam', 'catpart', 'catproduct', '3ds', 'sat', 'fbx', 'dae', 'step', 'stp', 'iges', 'igs', 'stl', 'obj'].includes(ext)
                                     const isOffice = ['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'csv'].includes(ext)
                                     if (isCad) navigate(`/cad-preview/${doc.id}`)
-                                    else if (isOffice) openLocalFile(doc.path)
+                                    else if (isOffice) {
+                                        // Route Office files to the dedicated preview page (same UX as CAD)
+                                        // — gives user "Open in Excel/Word/PowerPoint" + "Download File" buttons
+                                        // instead of forcing a direct download.
+                                        navigate(`/office-preview/${doc.id}`, {
+                                            state: { name: doc.name, path: doc.path, client: doc.client, project: doc.project }
+                                        })
+                                    }
                                     else setSelectedDoc(doc)
                                 }}
                             />

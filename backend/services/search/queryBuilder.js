@@ -3,33 +3,22 @@
 const { SEARCH_STOP_WORDS, buildFileTypeRegex } = require('./searchUtils');
 
 function buildConditionGroups(params, intent) {
-    const { client, companyType, project, fileType, year } = params;
-    const clientFilter = client || companyType || '';
+    const { fileType, fileNameAllowlist } = params;
     const conditionGroups = [];
 
+    // Intent-extracted year/docType still useful — these were parsed from query syntax,
+    // not arbitrary text occurrences, so they're reliable signals.
     if (intent.year) conditionGroups.push({ 'metadata.year': { $in: [Number(intent.year), String(intent.year)] } });
     if (intent.docType) conditionGroups.push({ 'metadata.doc_type': intent.docType });
 
-    if (clientFilter) {
-        const clientRe = new RegExp(clientFilter.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i');
-        conditionGroups.push({ $or: [
-            { 'metadata.company': clientRe },
-            { 'search_blob': clientRe },
-            { 'file_name': clientRe }
-        ]});
+    // User-facing facet filters (client/project/year/product/keyword) are resolved upstream
+    // through doc_metadata into a strict fileName allowlist. Apply it here as a hard $in
+    // constraint so the chunk retrieval is bounded to exactly the user-entered metadata match —
+    // never leaking through extracted text values.
+    if (fileNameAllowlist instanceof Set && fileNameAllowlist.size > 0) {
+        conditionGroups.push({ file_name: { $in: [...fileNameAllowlist] } });
     }
-    if (project) {
-        const projectRe = new RegExp(project.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i');
-        conditionGroups.push({ $or: [
-            { 'metadata.project_no': projectRe },
-            { 'search_blob': projectRe },
-            { 'file_name': projectRe }
-        ]});
-    }
-    if (year && !intent.year) {
-        const yearNum = Number(year);
-        if (!isNaN(yearNum)) conditionGroups.push({ 'metadata.year': { $in: [yearNum, String(yearNum)] } });
-    }
+
     const ftRegexChunk = buildFileTypeRegex(fileType);
     if (ftRegexChunk) conditionGroups.push({ 'file_name': ftRegexChunk });
 
@@ -60,6 +49,13 @@ function buildChunkDbQuery(conditionGroups, queryWords, intent, needsTextSearch)
         const phraseTerms = [];
         if (intent.product && intent.product.trim().split(/\s+/).length > 1) {
             phraseTerms.push(`"${intent.product.toLowerCase()}"`);
+        }
+        // Phrase-quote any sub-type modifiers (e.g. "dry type", "stainless steel") so MongoDB
+        // BM25 rewards chunks where the modifier appears as adjacent words, not scattered.
+        if (Array.isArray(intent.modifiers) && intent.modifiers.length > 0) {
+            for (const mod of intent.modifiers) {
+                phraseTerms.push(`"${mod.toLowerCase()}"`);
+            }
         }
         // Build: "paint booth" paint booth synonym1 synonym2 ...
         // The phrase gates retrieval to adjacent occurrences; unquoted terms widen recall via synonyms.
@@ -120,14 +116,34 @@ function buildDimQueryPromises(db, intent, trimmedQuery) {
     let dimStructuredPromise = Promise.resolve([]);
     let dimAnyAxisPromise = Promise.resolve([]);
     let structuredRowPromise = Promise.resolve([]);
+    let dimPhase2Promise = Promise.resolve([]);
 
-    // Regex retrieval: all query numbers must co-occur in the same chunk
+    // Regex retrieval: all query numbers must co-occur in the same chunk.
+    // The literal-sequence sub-query (built with the dimensionFilter regex helper) GUARANTEES
+    // that chunks containing the exact "4m (L) X 4m (D) X 2.5m (H)" phrase get retrieved —
+    // even when the per-number AND would otherwise let those chunks slip outside the limit.
     if (intent.dimensions && (intent.isDimensionOnly || intent.isDimensionSearch)) {
         const meterScale = Object.values(intent.dimensions)
             .filter(v => v !== null && v !== undefined)
             .every(v => v < 10);
         const rawNums = (trimmedQuery.match(/\b\d+(?:\.\d+)?\b/g) || [])
             .filter(n => parseFloat(n) > (meterScale ? 0.1 : 10));
+
+        const orConds = [];
+
+        // Path A — literal dim sequence (highest-precision retrieval; e.g. "4m (L) X 4m (D) X 2.5m (H)")
+        try {
+            const { buildLiteralDimRegex } = require('./dimensionFilter');
+            const lit = buildLiteralDimRegex(intent.dimensions);
+            if (lit) {
+                orConds.push({ chunk_text: lit.meter });
+                orConds.push({ chunk_text: lit.millimeter });
+                orConds.push({ search_blob: lit.meter });
+                orConds.push({ search_blob: lit.millimeter });
+            }
+        } catch (_) {}
+
+        // Path B — all dim NUMBERS co-occur in the chunk (broader, original retrieval)
         if (rawNums.length >= 2) {
             const andConds = rawNums.map(num => ({
                 $or: [
@@ -135,7 +151,11 @@ function buildDimQueryPromises(db, intent, trimmedQuery) {
                     { chunk_text:  new RegExp(`(?<![0-9])${num}(?![0-9])`) }
                 ]
             }));
-            dimRegexPromise = db.collection('chunks').find({ $and: andConds }).limit(200).toArray().catch(() => []);
+            orConds.push({ $and: andConds });
+        }
+
+        if (orConds.length > 0) {
+            dimRegexPromise = db.collection('chunks').find({ $or: orConds }).limit(300).toArray().catch(() => []);
         }
     }
 
@@ -149,6 +169,19 @@ function buildDimQueryPromises(db, intent, trimmedQuery) {
         if (iDims.H != null) structuredCond['metadata.dimensions.height'] = { $gte: iDims.H * (1 - tol), $lte: iDims.H * (1 + tol) };
         if (Object.keys(structuredCond).length > 0) {
             dimStructuredPromise = db.collection('chunks').find(structuredCond).limit(300).toArray().catch(() => []);
+        }
+
+        // Phase 2 retrieval — query the flat indexed dim_index.{role}_mm fields (mm units).
+        // These are the new schema's per-axis indexed arrays (Phase 2 plan), populated by
+        // both fileProcessor.js and backfill_dim_v2.js. Each axis is its own sparse index,
+        // so range queries are O(log N). This catches chunks where the v2 extractor captured
+        // a single axis (e.g. "Width: 5m") that the legacy metadata.dimensions triple missed.
+        const phase2OrConds = [];
+        if (iDims.L != null) phase2OrConds.push({ 'dim_index.length_mm': { $gte: iDims.L * 1000 * (1 - tol), $lte: iDims.L * 1000 * (1 + tol) } });
+        if (iDims.W != null) phase2OrConds.push({ 'dim_index.width_mm':  { $gte: iDims.W * 1000 * (1 - tol), $lte: iDims.W * 1000 * (1 + tol) } });
+        if (iDims.H != null) phase2OrConds.push({ 'dim_index.height_mm': { $gte: iDims.H * 1000 * (1 - tol), $lte: iDims.H * 1000 * (1 + tol) } });
+        if (phase2OrConds.length > 0) {
+            dimPhase2Promise = db.collection('chunks').find({ $or: phase2OrConds }).limit(300).toArray().catch(() => []);
         }
     }
 
@@ -204,7 +237,7 @@ function buildDimQueryPromises(db, intent, trimmedQuery) {
         }
     }
 
-    return { dimRegexPromise, dimStructuredPromise, dimAnyAxisPromise, structuredRowPromise };
+    return { dimRegexPromise, dimStructuredPromise, dimAnyAxisPromise, structuredRowPromise, dimPhase2Promise };
 }
 
 /**
@@ -284,6 +317,109 @@ function buildPrefixQueryPromise(db, queryWords) {
     return db.collection('chunks').find({ $or: orConds }).limit(50).toArray().catch(() => []);
 }
 
+/**
+ * Root-anchor retrieval — fetches chunks where the root keyword (or any of its
+ * synonyms) appears as a whole word in chunk_text, file_name, or search_blob.
+ * Runs in parallel with the existing retrievers and guarantees root-bearing
+ * docs always enter the candidate pool even when $text whole-word search misses
+ * them or when other retrievers narrow on dimensions/metadata.
+ */
+function buildRootAnchorPromise(db, intent) {
+    if (!intent || !intent.root || !intent.root.word) return Promise.resolve([]);
+
+    const terms = [intent.root.word, ...(intent.root.synonyms || [])]
+        .map(t => String(t).toLowerCase().trim())
+        .filter(t => t.length >= 3);
+    if (terms.length === 0) return Promise.resolve([]);
+
+    const orConds = [];
+    for (const t of terms) {
+        const safe = t.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+        const re = new RegExp('\\b' + safe + '\\b', 'i');
+        orConds.push({ chunk_text: re });
+        orConds.push({ file_name:  re });
+        orConds.push({ search_blob: re });
+    }
+
+    return db.collection('chunks').find({ $or: orConds }).limit(150).toArray().catch(() => []);
+}
+
+/**
+ * Resolves user-facing filter values (client / project / year / product / keyword) through the
+ * doc_metadata collection — the user-entered source of truth — to a concrete list of fileNames.
+ *
+ * This guarantees that clicking "ELGI" returns ONLY files explicitly tagged with clientName=ELGI,
+ * not files where "ELGI" happens to appear in extracted document text. Facets and filters both
+ * become strict on user intent, which is the prerequisite for scaling to 300 GB+ corpora.
+ *
+ * Returns { fileNames: string[] } when at least one filter is active, or null when no filter was passed.
+ * An empty fileNames array means the filter matched zero files (caller should short-circuit).
+ */
+/**
+ * Resolves residual spec phrases (e.g. "water wall", "dry type", "carbon chamber") against
+ * user-entered doc_metadata fields — productName, projectName, keywords, rawKeywords, clientName.
+ *
+ * Returns a Set of fileNames whose metadata contains ANY of the phrases or any individual
+ * phrase token (length ≥ 3). This is the user's authoritative variety labelling — when the
+ * user types "water wall paint booth", files tagged productName="WATER WALL PAINT BOOTH" or
+ * with "water wall" in keywords must rank top, regardless of what's in extracted chunk text.
+ *
+ * Returns an empty Set when no metadata-tagged file matches (caller falls back to chunk-text).
+ */
+async function resolveSpecPhraseMetadata(db, specPhrases) {
+    if (!Array.isArray(specPhrases) || specPhrases.length === 0) return new Set();
+    const esc = s => String(s).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+
+    const orClauses = [];
+    for (const raw of specPhrases) {
+        const phrase = String(raw || '').toLowerCase().trim();
+        if (!phrase || phrase.length < 3) continue;
+        // Full-phrase substring match (e.g. "water wall" in productName)
+        const phraseRe = new RegExp(esc(phrase), 'i');
+        orClauses.push({ productName: phraseRe }, { projectName: phraseRe }, { clientName: phraseRe });
+        orClauses.push({ keywords:    { $elemMatch: { $regex: esc(phrase), $options: 'i' } } });
+        orClauses.push({ rawKeywords: phraseRe });
+
+        // Per-token match — "water wall" → also match files where productName contains
+        // "water" OR "wall" individually (catches variants like "water curtain", "wall booth").
+        const tokens = phrase.split(/\s+/).filter(t => t.length >= 3);
+        for (const tok of tokens) {
+            const tokRe = new RegExp(`\\b${esc(tok)}\\b`, 'i');
+            orClauses.push({ productName: tokRe }, { projectName: tokRe });
+            orClauses.push({ keywords: { $elemMatch: { $regex: `\\b${esc(tok)}\\b`, $options: 'i' } } });
+        }
+    }
+    if (orClauses.length === 0) return new Set();
+
+    const docs = await db.collection('doc_metadata')
+        .find({ $or: orClauses })
+        .project({ fileName: 1 })
+        .toArray()
+        .catch(() => []);
+    return new Set(docs.map(d => d.fileName).filter(Boolean));
+}
+
+async function resolveMetadataFilter(db, params) {
+    const { client, project, year, product, keyword } = params;
+    const esc = s => String(s).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+
+    const md = {};
+    if (client)  md.clientName  = new RegExp(esc(client), 'i');
+    if (project) md.projectName = new RegExp(esc(project), 'i');
+    if (year)    md.year        = String(year);
+    if (product) md.productName = new RegExp(esc(product), 'i');
+    if (keyword) md.keywords    = { $in: [new RegExp(`^${esc(keyword)}$`, 'i')] };
+
+    if (Object.keys(md).length === 0) return null;
+
+    const docs = await db.collection('doc_metadata')
+        .find(md)
+        .project({ fileName: 1 })
+        .toArray()
+        .catch(() => []);
+    return { fileNames: docs.map(d => d.fileName).filter(Boolean) };
+}
+
 module.exports = {
     buildConditionGroups,
     buildChunkDbQuery,
@@ -292,5 +428,8 @@ module.exports = {
     buildDimQueryPromises,
     buildPrefixQueryPromise,
     buildStructuredLabelQueryPromise,
-    buildRangeQueryPromise
+    buildRangeQueryPromise,
+    buildRootAnchorPromise,
+    resolveMetadataFilter,
+    resolveSpecPhraseMetadata
 };
