@@ -1,5 +1,7 @@
 # Vitech Industrial Document Search
 
+**[Project report · Vitech · Industrial document search](PROJECT_REPORT.md)**
+
 Find engineering documents by client, project, quotation number or search terms. The application combines a React search interface, a Node.js API, MongoDB and a background document processor. An Electron entry point packages the desktop experience.
 
 ## Follow a document through the system
